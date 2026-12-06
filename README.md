@@ -143,7 +143,7 @@ With no folder it opens a sample project it writes to `~/Library/Application Sup
 ## Not done yet
 
 - **The right button needs a NucleantUI that passes it on.** Zed's own menu comes up where the right button is pressed (cut, copy, paste, Show Code Actions, which asks the app's provider; its entries for a language server do nothing). The view hears of that button through `TextureSource.textureSecondaryDown(at:)`; with a NucleantUI that does not have it yet, a right click in the view does nothing.
-- **A release.** The library is not published as a release asset yet: the package reads it from `Dependencies/`, where the build script puts it.
+- **A release.** There is none yet. The `release` workflow builds the library for both of a Mac's architectures, publishes it as `NucleantZedCore.xcframework.zip` and points the package at it; until its first run the package reads the library from `Dependencies/`.
 - **Other platforms.** macOS only. GPUI runs on Linux and Windows; the host for them is not written.
 - **Swift files.** Zed has grammars built in for Python, Rust, Markdown, JSON, JavaScript, TypeScript, Go, C, C++, CSS, YAML, shell and a few more. Swift is an extension in Zed, and extensions are not loaded, so a `.swift` file opens as plain text.
 - **Input methods.** Text composed by an input method (accents by dead keys, CJK) is not passed through; only finished characters are.

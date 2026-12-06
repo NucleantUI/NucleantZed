@@ -9,6 +9,7 @@ it. To move to another Zed: change TAG and COMMIT here, and bring the patches
 in Rust/Cargo.toml in line with that release's own.
 
     uv run scripts/fetch_zed.py
+    uv run scripts/fetch_zed.py --pin      prints the tag and its commit, and fetches nothing
 """
 
 import shutil
@@ -41,6 +42,11 @@ def checked_out_commit() -> str | None:
 
 
 def main() -> int:
+    # What a release says its library was built from.
+    if sys.argv[1:] == ["--pin"]:
+        print(f"{TAG} {COMMIT}")
+        return 0
+
     if checked_out_commit() == COMMIT:
         print(f"Zed {TAG} is already in {CHECKOUT.relative_to(ROOT)}")
         return 0

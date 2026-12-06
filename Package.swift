@@ -85,16 +85,28 @@ func zedCoreArchive() -> String? {
 }
 
 /// Each archive on the latest GitHub release, by file name: its URL and
-/// checksum. In this file, not one it reads, because SwiftPM caches a
-/// manifest's evaluation by its text (and environment), not by the files it
-/// looks at. Empty before the first release.
+/// checksum. Written here by .github/workflows/release.yml, which commits it
+/// to master with the release, so master and the release's tag both build
+/// from exactly the archives on that release. In this file, not one it
+/// reads, because SwiftPM caches a manifest's evaluation by its text (and
+/// environment), not by the files it looks at. Empty only before the first
+/// release.
 let releasedZedCore: [String: (url: String, checksum: String)] = [:]
 
-/// The `NucleantZedCore` binary target: the archive from the release, else
-/// the one the build script made in Dependencies/. None where there is no
-/// Rust side.
+/// With NUCLEANT_ZED_ARTIFACTS=1, the archive in Artifacts/: the one
+/// .github/workflows/build-deps.yml has just made, put there to build and
+/// test against. It comes before the release's, which it is about to
+/// replace.
+let localArtifacts = ProcessInfo.processInfo.environment["NUCLEANT_ZED_ARTIFACTS"] == "1"
+
+/// The `NucleantZedCore` binary target: the archive from Artifacts/ (above),
+/// else the one on the release, else (before the first release) the one the
+/// build script made in Dependencies/. None where there is no Rust side.
 func zedCoreTargets() -> [Target] {
     guard let archive = zedCoreArchive() else { return [] }
+    if localArtifacts {
+        return [.binaryTarget(name: "NucleantZedCore", path: "Artifacts/\(archive)")]
+    }
     if let release = releasedZedCore[archive] {
         return [.binaryTarget(name: "NucleantZedCore", url: release.url, checksum: release.checksum)]
     }

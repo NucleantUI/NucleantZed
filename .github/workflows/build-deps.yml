@@ -1,0 +1,174 @@
+# Builds NucleantZed's Rust side (Rust/: GPUI and Zed's editor, as one static
+# library) into NucleantZedCore.xcframework.zip, and tests the package
+# against it:
+#
+#   plan     takes the last release's archive instead, the very same bytes,
+#            when nothing it is made from has changed since
+#            (scripts/reuse_release_libraries.py): Rust/, the Zed
+#            scripts/fetch_zed.py pins, scripts/build_zed.py and the Rust
+#            below. Its checksum in Package.swift then stays the same too.
+#            Each release records the fingerprint in its deps.json for the
+#            next. `rebuild` builds regardless. Bump DEPS_REVISION after
+#            changing how a job below builds, which the fingerprint can't see.
+#   library  the static library for each of a Mac's architectures, on a
+#            machine each: a release build of Zed's crates takes long, and
+#            two of them do not fit one machine's disk. Skipped when the
+#            archive was reused.
+#   apple    joins the two into one library, makes the xcframework
+#            (scripts/build_zed.py --package) and zips it, or takes the
+#            reused one. Then the package builds and its tests run against
+#            the archive itself, as a consumer gets it, with NucleantUI from
+#            GitHub.
+#
+# Only macOS so far: the Rust host for the other platforms is not written.
+# The archive is this run's artifact ("zed-apple"). Run it by hand to check
+# that it still builds; release.yml runs it for each release and attaches
+# the archive to it.
+
+name: build-deps
+
+on:
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Build the archive again, even if unchanged since the last release
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      rebuild:
+        description: Build the archive again, even if unchanged since the last release
+        type: boolean
+        default: false
+
+env:
+  SWIFT_VERSION: 6.3.3
+  # The Rust the library is built with: the one it was written and tested
+  # against. Zed's own toolchain file names an older one; the pinned Zed
+  # builds with this one too.
+  RUST_VERSION: 1.99.1
+  # NucleantUI from GitHub; there is no sibling checkout here anyway.
+  NUCLEANT_LOCAL_DEV: "0"
+  # Part of the fingerprint: bump it to build again after changing how a job
+  # here builds.
+  DEPS_REVISION: "1"
+  # No debugging information in what is shipped (Rust/Cargo.toml's release
+  # profile keeps line tables, for a build made to be looked into): the
+  # library is some hundreds of megabytes without it as it is.
+  CARGO_PROFILE_RELEASE_DEBUG: "false"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      reused: ${{ steps.reuse.outputs.reused }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.0
+      - name: The archive from the last release, if unchanged
+        id: reuse
+        if: ${{ !inputs.rebuild }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run scripts/reuse_release_libraries.py fetch apple --output dist
+      - uses: actions/upload-artifact@v7
+        if: steps.reuse.outputs.reused == 'true'
+        with:
+          name: zed-reused
+          path: dist/*.zip
+          if-no-files-found: error
+
+  library:
+    name: library (${{ matrix.target }})
+    needs: plan
+    if: needs.plan.outputs.reused != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.0
+      - name: Rust ${{ env.RUST_VERSION }} for ${{ matrix.target }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "${{ matrix.target }}"
+          # Rustup's cargo builds with it from here on, whatever the default is.
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+          RUSTUP_TOOLCHAIN="$RUST_VERSION" cargo --version
+      - name: The pinned Zed
+        run: uv run scripts/fetch_zed.py
+      - name: Build
+        run: uv run scripts/build_zed.py --target "${{ matrix.target }}" --library "libraries/${{ matrix.target }}.a"
+      - name: The library
+        run: |
+          ls -l libraries
+          lipo -info "libraries/${{ matrix.target }}.a"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zed-library-${{ matrix.target }}
+          path: libraries/*.a
+          if-no-files-found: error
+          retention-days: 3
+
+  apple:
+    needs: [plan, library]
+    # When the libraries were built, and when they did not have to be.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.library.result == 'success' || needs.library.result == 'skipped') }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      # Package.swift takes NucleantZedCore from Artifacts/, where the tests
+      # put it.
+      NUCLEANT_ZED_ARTIFACTS: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.0
+      - name: The reused archive
+        if: needs.plan.outputs.reused == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: zed-reused
+          path: dist
+      - name: The libraries
+        if: needs.plan.outputs.reused != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: zed-library-*
+          path: libraries
+          merge-multiple: true
+      - name: NucleantZedCore.xcframework
+        if: needs.plan.outputs.reused != 'true'
+        run: |
+          uv run scripts/build_zed.py --package libraries/aarch64-apple-darwin.a libraries/x86_64-apple-darwin.a
+          lipo -info Dependencies/NucleantZedCore.xcframework/*/libnucleant_zed.a
+          mkdir -p dist
+          ditto -c -k --keepParent Dependencies/NucleantZedCore.xcframework dist/NucleantZedCore.xcframework.zip
+      - name: The archive
+        run: ls -l dist
+      - name: Fingerprint
+        run: uv run scripts/reuse_release_libraries.py record apple --output dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zed-apple
+          path: |
+            dist/*.zip
+            dist/fingerprint-*.txt
+          if-no-files-found: error
+      - name: Install Swift ${{ env.SWIFT_VERSION }}
+        run: |
+          release="swift-${SWIFT_VERSION}-RELEASE"
+          curl -fsSLO "https://download.swift.org/swift-${SWIFT_VERSION}-release/xcode/${release}/${release}-osx.pkg"
+          installer -pkg "${release}-osx.pkg" -target CurrentUserHomeDirectory
+          echo "$HOME/Library/Developer/Toolchains/${release}.xctoolchain/usr/bin" >> "$GITHUB_PATH"
+      # The archive itself, as a consumer gets it, not the framework it was
+      # made from: Dependencies/ goes, so nothing can build from it. The
+      # tests one at a time: each has an editor of its own drawing frames,
+      # and they wait on the clock for what the editor does.
+      - name: Test against it
+        run: |
+          rm -rf Dependencies
+          mkdir -p Artifacts && cp dist/NucleantZedCore.xcframework.zip Artifacts/
+          swift build
+          swift test --no-parallel

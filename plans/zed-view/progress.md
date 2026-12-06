@@ -58,6 +58,39 @@ NUCLEANT_LOCAL_DEV=1 swiftly run swift run ZedIDE [folder]
   NucleantUI makes its first pass when the window is shown. It gives up
   after 30 seconds.
 
+## The release workflow
+
+After the plan, asked for by the user. As NucleantVLC's and NucleantSkia's:
+
+- `.github/workflows/build-deps.yml` builds the static library for
+  `aarch64-apple-darwin` and `x86_64-apple-darwin` on a machine each
+  (`build_zed.py --target … --library …`), joins them into
+  `NucleantZedCore.xcframework.zip` (`build_zed.py --package …`), and runs
+  `swift test` against the archive in `Artifacts/`
+  (`NUCLEANT_ZED_ARTIFACTS=1`), with NucleantUI from GitHub. It takes the
+  last release's archive instead when nothing it is made from changed
+  (`scripts/reuse_release_libraries.py`).
+- `.github/workflows/release.yml`, run by hand on master with a version:
+  fills in `releasedZedCore` in `Package.swift`, tags, publishes the
+  archive and `deps.json`, pushes the commit to master, and builds a
+  package that depends on the release.
+- Built with Rust 1.99.1, without debugging information
+  (`CARGO_PROFILE_RELEASE_DEBUG=false`, and `strip -S`).
+
+Tried here: the packaging from a library already built, the tests against
+the zipped archive in `Artifacts/`, the release commit's edit of the
+manifest and its check, the fingerprint and `deps.json`, the notes, and the
+consumer package (by path, against NucleantUI 0.3.18 from GitHub). Not
+tried, since a workflow runs only once it is on master: the workflows
+themselves; a release build of the Rust side at all (no disk for it
+here); a build for arm64; how long and how much disk the build takes on
+GitHub's machines; whether GPUI draws on their GPU, which the tests need.
+
+**Before the first release:** NucleantUI has to be released with its PR 88
+(merged after 0.3.18). `ZedLanguageTests` calls
+`ViewHost.secondaryRelease(at:)`, which 0.3.18 does not have, so the
+tests do not build against it and `build-deps` stops there.
+
 ## What changed from the plan
 
 - **The window is made with the base, not with the first texture** (2.3).

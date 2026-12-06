@@ -1,0 +1,234 @@
+# Releases NucleantZed, run by hand with the version to release:
+#
+#   1. check     the version is X.Y.Z, and the run is on master;
+#   2. deps      builds NucleantZedCore.xcframework.zip and tests the package
+#                against it (build-deps.yml), or, when nothing it is made
+#                from has changed since the last release, takes that
+#                release's archive and tests against it;
+#   3. release   makes the release commit on top of master, the commit it ran
+#                on, with Package.swift's `releasedZedCore` filled in
+#                (replacing the previous release's): the archive's URL on
+#                this release and its checksum (from `swift package
+#                compute-checksum`, which a url binary target must carry).
+#                NucleantZedCore then becomes a binary target that SwiftPM
+#                downloads. Then it tags the commit with the version,
+#                publishes the GitHub release with the archive and deps.json
+#                (the fingerprint the next release compares against), and
+#                pushes the commit to master, last, so master never names an
+#                archive that isn't up yet. Master and the tag then build
+#                from the same archive. A version already released is
+#                released again: its release and tag are replaced, but only
+#                at this point, with everything built, checked and tested;
+#   4. verify    a new package that depends on the release by its version,
+#                and builds and runs against it on macOS: the URL, checksum
+#                and manifest as a consumer gets them.
+#
+# The release job runs on macOS: Package.swift names the archive for the
+# platform it is evaluated on, and macOS's is the only one there is.
+#
+# The tag and master are pushed with GITHUB_TOKEN, so they start no workflow.
+
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, X.Y.Z (the tag)
+        type: string
+        required: true
+      rebuild:
+        description: Build the archive again, even if unchanged since the last release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.version }}
+  SWIFT_VERSION: 6.3.3
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Version
+        run: |
+          semver='^[0-9]+\.[0-9]+\.[0-9]+$'
+          [[ "$TAG" =~ $semver ]] || { echo "::error::version $TAG is not X.Y.Z"; exit 1; }
+          # The release commit goes onto master.
+          [ "$GITHUB_REF" = refs/heads/master ] || { echo "::error::run it on master, not $GITHUB_REF"; exit 1; }
+          if git ls-remote --exit-code --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$TAG" >/dev/null; then
+            echo "::notice::$TAG is released already: it will be released again"
+          fi
+
+  deps:
+    needs: check
+    uses: ./.github/workflows/build-deps.yml
+    with:
+      rebuild: ${{ inputs.rebuild }}
+
+  release:
+    needs: deps
+    runs-on: macos-15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NUCLEANT_LOCAL_DEV: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.0
+      # To evaluate the release commit's manifest before it is published.
+      - name: Install Swift ${{ env.SWIFT_VERSION }}
+        run: |
+          release="swift-${SWIFT_VERSION}-RELEASE"
+          curl -fsSLO "https://download.swift.org/swift-${SWIFT_VERSION}-release/xcode/${release}/${release}-osx.pkg"
+          installer -pkg "${release}-osx.pkg" -target CurrentUserHomeDirectory
+          rm "${release}-osx.pkg"
+          echo "$HOME/Library/Developer/Toolchains/${release}.xctoolchain/usr/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v8
+        with:
+          name: zed-apple
+          path: dist
+      - name: The archive
+        run: |
+          ls -l dist
+          [ -f dist/NucleantZedCore.xcframework.zip ] || { echo "::error::no NucleantZedCore.xcframework.zip"; exit 1; }
+      # The fingerprint, from the job that made (or reused) the archive: the
+      # next release reuses it if it still matches.
+      - name: deps.json
+        run: |
+          uv run scripts/reuse_release_libraries.py collect dist > dist/deps.json
+          cat dist/deps.json
+      - name: Release commit
+        run: |
+          uv run --no-project python - <<'EOF'
+          import os, pathlib, re, subprocess
+
+          def checksum(path):
+              return subprocess.run(["swift", "package", "compute-checksum", str(path)],
+                                    check=True, capture_output=True, text=True).stdout.strip()
+
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{os.environ['TAG']}"
+          entries = "".join(
+              f'    "{path.name}": (\n'
+              f'        url: "{base}/{path.name}",\n'
+              f'        checksum: "{checksum(path)}"\n'
+              f'    ),\n'
+              for path in sorted(pathlib.Path("dist").glob("*.zip"))
+          )
+          manifest = pathlib.Path("Package.swift")
+          text = manifest.read_text()
+
+          # The previous release's entries, or none before the first.
+          declaration = re.compile(
+              r"let releasedZedCore: \[String: \(url: String, checksum: String\)\] = (\[:\]|\[\n.*?\n\])\n",
+              re.DOTALL)
+          assert len(declaration.findall(text)) == 1, "Package.swift has no releasedZedCore to fill in"
+          text = declaration.sub(
+              lambda _: "let releasedZedCore: [String: (url: String, checksum: String)] = [\n" + entries + "]\n", text)
+
+          manifest.write_text(text)
+          EOF
+          git diff Package.swift
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Package.swift
+          git commit -q -m "Release $TAG: Zed's editor from the release's archive"
+      # The manifest as a consumer evaluates it: it must evaluate, without
+      # unsafeFlags, with every dependency by version (as SwiftPM requires of
+      # a package depended on by version), and with NucleantZedCore on this
+      # release.
+      - name: Release manifest
+        run: |
+          swift package dump-package > manifest.json
+          uv run --no-project python - <<'EOF'
+          import json, os
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{os.environ['TAG']}/"
+          manifest = json.load(open("manifest.json"))
+          assert "unsafeFlags" not in json.dumps(manifest["targets"]), "the release manifest has unsafeFlags"
+          for dependency in manifest["dependencies"]:
+              for kind, (spec, *_) in dependency.items():
+                  requirement = spec.get("requirement", {})
+                  assert kind == "sourceControl" and ("range" in requirement or "exact" in requirement), \
+                      f"{spec.get('identity')}: not depended on by version ({kind} {requirement})"
+          binaries = [t for t in manifest["targets"] if t["type"] == "binary"]
+          assert binaries, "no binary targets"
+          for target in binaries:
+              assert (target.get("url") or "").startswith(base) and target.get("checksum"), \
+                  f"binary target {target['name']} is not on the release: {target.get('url') or target.get('path')}"
+          print(", ".join(f"{t['name']} <- {t['url'].rsplit('/', 1)[1]}" for t in binaries))
+          EOF
+          rm manifest.json
+      # What the library is, and what it is made from: it holds Zed's crates,
+      # which are GPL-3.0-or-later, so the release says where their source is.
+      - name: Notes
+        run: |
+          read -r zed_tag zed_commit < <(uv run scripts/fetch_zed.py --pin)
+          cat > notes.md <<EOF
+          Zed's editor for macOS (arm64 and x86_64), as \`NucleantZedCore.xcframework\`; SwiftPM downloads it.
+
+          The library holds GPUI and the crates of Zed's editor, built from Zed $zed_tag. Zed's crates above GPUI are licensed GPL-3.0-or-later, so the library is too, and so is an app that ships it. Its source is this repository at this tag (\`Rust/\`) and [Zed at $zed_tag](https://github.com/zed-industries/zed/tree/$zed_commit).
+          EOF
+          cat notes.md
+      - name: Tag and publish
+        run: |
+          # Master as the run found it: the release commit goes on top of it,
+          # so nothing is replaced or published if it moved meanwhile.
+          git fetch -q origin master
+          [ "$(git rev-parse origin/master)" = "$GITHUB_SHA" ] || {
+            echo "::error::master moved during the run: run the release again on the new master"; exit 1; }
+          # Releasing a version again replaces its release and tag.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --yes --cleanup-tag
+          fi
+          git tag "$TAG"
+          git push --force origin "refs/tags/$TAG"
+          # A draft until the archive is up, so nobody resolves a release
+          # that is missing it.
+          gh release create "$TAG" dist/*.zip dist/deps.json --verify-tag --draft --title "$TAG" \
+            --notes-file notes.md
+          gh release edit "$TAG" --draft=false
+          # Master builds from this release from now on. Refused if master
+          # moved during the run: run the release again on the new master.
+          git push origin HEAD:refs/heads/master
+
+  verify:
+    needs: release
+    runs-on: macos-15
+    steps:
+      - name: Install Swift ${{ env.SWIFT_VERSION }}
+        run: |
+          release="swift-${SWIFT_VERSION}-RELEASE"
+          curl -fsSLO "https://download.swift.org/swift-${SWIFT_VERSION}-release/xcode/${release}/${release}-osx.pkg"
+          installer -pkg "${release}-osx.pkg" -target CurrentUserHomeDirectory
+          echo "$HOME/Library/Developer/Toolchains/${release}.xctoolchain/usr/bin" >> "$GITHUB_PATH"
+      - name: Build a package that depends on the release
+        run: |
+          mkdir -p consumer/Sources/Consumer && cd consumer
+          cat > Package.swift <<EOF
+          // swift-tools-version: 6.3
+          import PackageDescription
+
+          let package = Package(
+              name: "Consumer",
+              platforms: [.macOS(.v14)],
+              dependencies: [
+                  .package(url: "https://github.com/$GITHUB_REPOSITORY", exact: "$TAG"),
+              ],
+              targets: [
+                  .executableTarget(name: "Consumer", dependencies: [
+                      .product(name: "NucleantZed", package: "NucleantZed"),
+                  ]),
+              ]
+          )
+          EOF
+          cat > Sources/Consumer/main.swift <<'EOF'
+          import NucleantZed
+
+          // Read out of the library: it is there, and linked.
+          print("NucleantZed resolved and linked: Zed \(ZedRuntime.zedVersion)")
+          EOF
+          swift build
+          swift run Consumer
