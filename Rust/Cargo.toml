@@ -31,6 +31,14 @@ ui = { path = "../Dependencies/zed/crates/ui" }
 workspace = { path = "../Dependencies/zed/crates/workspace" }
 markdown = { path = "../Dependencies/zed/crates/markdown" }
 snippet = { path = "../Dependencies/zed/crates/snippet" }
+release_channel = { path = "../Dependencies/zed/crates/release_channel" }
+# Zed's assets (settings, key maps, themes, fonts) are embedded in a release
+# build and read out of the checkout in a debug one. A library in someone
+# else's app has no checkout to read: embedded in both.
+util = { path = "../Dependencies/zed/crates/util", features = ["debug-embed"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 anyhow = "1"
 futures = "0.3"
 log = "0.4"

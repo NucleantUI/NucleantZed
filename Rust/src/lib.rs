@@ -7,6 +7,7 @@
 
 mod display;
 pub mod ffi;
+mod outbox;
 pub mod platform;
 pub mod root;
 mod runtime;

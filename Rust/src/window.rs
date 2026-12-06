@@ -3,7 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    ffi::c_void,
+    ffi::{c_char, c_void},
     rc::Rc,
     sync::Arc,
 };
@@ -41,9 +41,26 @@ pub struct nzed_window_callbacks {
     pub frame_wanted: Option<extern "C" fn(userdata: *mut c_void)>,
     /// A frame, as an `IOSurfaceRef` of `width` by `height` pixels (BGRA8). Called from inside
     /// `nzed_window_frame`. The surface is the window's again once this returns: copy it now.
-    pub frame: Option<
-        extern "C" fn(userdata: *mut c_void, surface: *mut c_void, width: u32, height: u32),
+    pub frame:
+        Option<extern "C" fn(userdata: *mut c_void, surface: *mut c_void, width: u32, height: u32)>,
+    /// A document's text changed. `version` counts its edits. Never from inside a call into
+    /// the library: this and the callbacks below may call back in.
+    pub document_changed: Option<extern "C" fn(userdata: *mut c_void, document: u64, version: u64)>,
+    /// A document's caret moved or its selection changed: where the caret is, and where the
+    /// selection it ends started. Lines and columns from 1, columns in UTF-16 units.
+    pub selection_changed: Option<
+        extern "C" fn(
+            userdata: *mut c_void,
+            document: u64,
+            line: u32,
+            column: u32,
+            anchor_line: u32,
+            anchor_column: u32,
+        ),
     >,
+    /// A document has a language, or another one: its name, or "" for none.
+    pub language_changed:
+        Option<extern "C" fn(userdata: *mut c_void, document: u64, language: *const c_char)>,
 }
 
 /// How a window starts out.
@@ -233,6 +250,11 @@ impl WindowState {
         self.hover_status_change.with(|callback| callback(hovered));
     }
 
+    /// Where the pointer was last.
+    pub(crate) fn pointer(&self) -> Point<Pixels> {
+        self.mouse_position.get()
+    }
+
     pub(crate) fn note_pointer(&self, position: Point<Pixels>, modifiers: Modifiers) {
         self.mouse_position.set(position);
         self.modifiers.set(modifiers);
@@ -241,11 +263,13 @@ impl WindowState {
     /// Sends `input` to GPUI, and says whether anything took it.
     ///
     /// A key that nothing was bound to and that types a character is given to the focused text
-    /// input, which is how typing reaches an editor.
+    /// input, which is how typing reaches an editor. Not with command or control held: those
+    /// are commands, bound or not. With option held it is: that is how a keyboard types the
+    /// characters it has no key of their own for.
     pub(crate) fn dispatch(&self, input: PlatformInput) -> bool {
         let typed = match &input {
             PlatformInput::KeyDown(KeyDownEvent { keystroke, .. })
-                if keystroke.modifiers.is_subset_of(&Modifiers::shift()) =>
+                if !keystroke.modifiers.platform && !keystroke.modifiers.control =>
             {
                 keystroke.key_char.clone()
             }
@@ -269,6 +293,11 @@ impl WindowState {
     pub(crate) fn detach_host(&self) {
         self.host.set(None);
         self.shown.set(false);
+    }
+
+    /// The host's callbacks, while it has the window.
+    pub(crate) fn host(&self) -> Option<nzed_window_callbacks> {
+        self.host.get()
     }
 
     pub(crate) fn title(&self) -> String {

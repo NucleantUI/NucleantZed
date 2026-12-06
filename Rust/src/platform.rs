@@ -95,6 +95,12 @@ impl PlatformState {
         self.next_window.set(Some(config));
     }
 
+    /// The state of the window GPUI is opening: for its root view, which is built before the
+    /// one who asked for the window can collect it.
+    pub(crate) fn opened_window(&self) -> Option<Rc<WindowState>> {
+        self.opened_window.borrow().clone()
+    }
+
     /// The state of the window GPUI opened since `prepare_window`.
     pub(crate) fn take_opened_window(&self) -> Option<Rc<WindowState>> {
         self.opened_window.borrow_mut().take()
@@ -206,6 +212,9 @@ impl Platform for NucleantPlatform {
                 userdata: std::ptr::null_mut(),
                 frame_wanted: None,
                 frame: None,
+                document_changed: None,
+                selection_changed: None,
+                language_changed: None,
             },
         });
         let state = WindowState::new(handle, config, self.0.renderer_context.clone())?;
@@ -289,7 +298,9 @@ impl Platform for NucleantPlatform {
     fn on_thermal_state_change(&self, _callback: Box<dyn FnMut()>) {}
 
     fn prevent_idle_sleep(&self, _reason: &str) -> Task<anyhow::Result<ActivityGuard>> {
-        Task::ready(Err(anyhow!("a hosted editor does not keep the system awake")))
+        Task::ready(Err(anyhow!(
+            "a hosted editor does not keep the system awake"
+        )))
     }
 
     fn power_mode(&self) -> PowerMode {

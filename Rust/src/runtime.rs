@@ -30,6 +30,7 @@ pub(crate) fn start(host: nzed_runtime_callbacks) -> bool {
     let platform = NucleantPlatform::new(host);
     let state = platform.0.clone();
     let app = Application::with_platform(Rc::new(platform))
+        .with_assets(assets::Assets)
         .with_quit_mode(QuitMode::Explicit)
         .run_embedded(crate::setup::init);
     RUNTIME.with(|runtime| {
