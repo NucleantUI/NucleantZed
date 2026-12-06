@@ -96,7 +96,7 @@ typedef struct nzed_window_callbacks {
     // this library.
     void (*frame)(void *userdata, void *surface, uint32_t width, uint32_t height);
 
-    // The three below are never called from inside a call into this library,
+    // The ones below are never called from inside a call into this library,
     // and may call back into it.
 
     // A document's text changed. `version` counts its edits.
@@ -109,7 +109,42 @@ typedef struct nzed_window_callbacks {
                               uint32_t anchor_line, uint32_t anchor_column);
     // A document has a language, or another one: its name, or "" for none.
     void (*language_changed)(void *userdata, uint64_t document, const char *language);
+
+    // The editor asks something (an NZED_REQUEST_ value) about a range of a
+    // document; a place is a range that ends where it starts. `text` is the
+    // character that was typed, for completions one of the window's own
+    // characters brought up, and NULL otherwise. Answer with
+    // `nzed_window_answer` and the same `request`, here or any time later.
+    // Asked only for what `nzed_window_set_providers` said is answered.
+    void (*request)(void *userdata, uint64_t request, int32_t kind,
+                    uint64_t document,
+                    uint32_t line, uint32_t column,
+                    uint32_t end_line, uint32_t end_column,
+                    const char *text);
+    // The editor no longer waits for the answer to `request`: more was
+    // typed, the pointer moved on. An answer that still comes is dropped.
+    void (*request_cancelled)(void *userdata, uint64_t request);
 } nzed_window_callbacks;
+
+// What the editor asks its host.
+enum {
+    // What could be typed at a place. The answer is a list of completions.
+    NZED_REQUEST_COMPLETIONS = 0,
+    // What there is to say about what is at a place. The answer is a hover,
+    // or null.
+    NZED_REQUEST_HOVER = 1,
+    // The changes on offer for a range: the selection, when the user asks
+    // (cmd-. in Zed's key map). The answer is a list of code actions, shown
+    // as a menu under the caret.
+    NZED_REQUEST_CODE_ACTIONS = 2,
+};
+
+// What a host answers: the bits of `nzed_window_set_providers`.
+enum {
+    NZED_PROVIDER_COMPLETIONS = 1 << 0,
+    NZED_PROVIDER_HOVER = 1 << 1,
+    NZED_PROVIDER_CODE_ACTIONS = 1 << 2,
+};
 
 // Makes a window of `width` by `height` points, drawn at `scale` pixels a
 // point, showing `content` (an NZED_CONTENT_ value). `callbacks` is copied.
@@ -228,6 +263,63 @@ int nzed_document_selection(nzed_window *window, uint64_t document,
 
 // Whether the document can be edited by typing. Its text can still be set.
 void nzed_document_set_read_only(nzed_window *window, uint64_t document, int read_only);
+
+// MARK: The language API
+//
+// What a language server would tell the editor comes from the host. What is
+// a tree crosses as JSON. In all of it a position is
+// {"line": 1, "column": 1}, counted as everywhere in this header, and a
+// range is {"start": position, "end": position}. A key marked ? may be left
+// out.
+//
+//   text        {"kind": "plain" | "markdown" | "code", "value": string,
+//                "language"?: string}          the language of "code"
+//   edit        {"range": range, "text": string}
+//   completion  {"label": string,
+//                "kind"?: "method" | "function" | "constructor" | "field" |
+//                    "variable" | "class" | "struct" | "interface" |
+//                    "module" | "property" | "event" | "operator" | "unit" |
+//                    "value" | "constant" | "enum" | "enumMember" |
+//                    "keyword" | "text" | "color" | "file" | "reference" |
+//                    "folder" | "typeParameter" | "snippet",
+//                "detail"?: string,            one line, beside the label
+//                "documentation"?: text,       beside the list
+//                "insertText"?: string,        the label when left out
+//                "isSnippet"?: bool,           insertText has tab stops:
+//                                              "for ${1:x} in ${2:xs}:$0"
+//                "range"?: range,              what it replaces: the word
+//                                              being typed when left out
+//                "sortText"?: string,          orders the list
+//                "filterText"?: string,        what typing is matched to
+//                "additionalEdits"?: [edit]}   made with it: an import
+//   hover       {"contents": [text], "range"?: range}
+//   diagnostic  {"range": range,
+//                "severity": "error" | "warning" | "information" | "hint",
+//                "message": string, "source"?: string, "code"?: string}
+//   code action {"title": string, "edits": [edit]}
+
+// Which requests the host answers (NZED_PROVIDER_ bits), and the characters
+// that ask for completions when typed, besides the letters of a word:
+// ".:" for a dot and a colon. With no completions answered the editor
+// completes with the words of the document.
+void nzed_window_set_providers(nzed_window *window, uint32_t providers,
+                               const char *completion_triggers);
+
+// The answer to a `request`, as JSON: a list of completions, a hover or
+// null, or a list of code actions. NULL for no answer. Ranges in it are
+// against the text as it was when the request was made.
+void nzed_window_answer(nzed_window *window, uint64_t request, const char *json);
+
+// The document's diagnostics from one source ("lint", "types"), as a JSON
+// list: they replace what that source set before, and leave other sources'
+// alone. An empty list clears them. Returns 0 when the JSON cannot be read.
+int nzed_document_set_diagnostics(nzed_window *window, uint64_t document,
+                                  const char *source, const char *json);
+
+// Makes a JSON list of edits, as one step to undo. Their ranges are all
+// against the text as it is before any of them. Returns 0 when the JSON
+// cannot be read.
+int nzed_document_edit(nzed_window *window, uint64_t document, const char *json);
 
 #ifdef __cplusplus
 }

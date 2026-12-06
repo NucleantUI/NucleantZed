@@ -19,7 +19,8 @@ use settings::{ParseStatus, SettingsStore};
 
 use crate::{
     platform::nzed_runtime_callbacks,
-    root::{Content, HostPosition, Root},
+    providers::HostPosition,
+    root::{Content, Root},
     runtime::{self, Runtime},
     window::{WindowConfig, WindowState, nzed_window_callbacks},
 };
@@ -667,4 +668,86 @@ pub unsafe extern "C" fn nzed_document_set_read_only(
     if let Some(window) = unsafe { window.as_ref() } {
         window.update(|root, _, cx| root.set_read_only(document, read_only != 0, cx));
     }
+}
+
+/// # Safety
+/// `window` is null or came from `nzed_window_create` and was not destroyed. `json` is a
+/// NUL-terminated string or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nzed_window_answer(
+    window: *mut nzed_window,
+    request: u64,
+    json: *const c_char,
+) {
+    // SAFETY: as the caller promises.
+    let Some(window) = (unsafe { window.as_ref() }) else {
+        return;
+    };
+    // SAFETY: as the caller promises.
+    let answer = unsafe { string(json) };
+    // No update: this only wakes the task that waits, which runs at the next turn.
+    window.state.requests.answer(request, answer);
+}
+
+/// # Safety
+/// `window` is null or came from `nzed_window_create` and was not destroyed.
+/// `completion_triggers` is a NUL-terminated string or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nzed_window_set_providers(
+    window: *mut nzed_window,
+    providers: u32,
+    completion_triggers: *const c_char,
+) {
+    // SAFETY: as the caller promises.
+    let Some(window) = (unsafe { window.as_ref() }) else {
+        return;
+    };
+    // SAFETY: as the caller promises.
+    let triggers = unsafe { string(completion_triggers) }.unwrap_or_default();
+    window.update(|root, _, cx| root.set_providers(providers, triggers, cx));
+}
+
+/// # Safety
+/// `window` is null or came from `nzed_window_create` and was not destroyed. `source` and
+/// `json` are NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nzed_document_set_diagnostics(
+    window: *mut nzed_window,
+    document: u64,
+    source: *const c_char,
+    json: *const c_char,
+) -> c_int {
+    // SAFETY: as the caller promises.
+    let Some(window) = (unsafe { window.as_ref() }) else {
+        return 0;
+    };
+    // SAFETY: as the caller promises.
+    let (Some(source), Some(json)) = (unsafe { (string(source), string(json)) }) else {
+        return 0;
+    };
+    window
+        .update(|root, _, cx| root.set_diagnostics(document, source, &json, cx))
+        .unwrap_or(false) as c_int
+}
+
+/// # Safety
+/// `window` is null or came from `nzed_window_create` and was not destroyed. `json` is a
+/// NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nzed_document_edit(
+    window: *mut nzed_window,
+    document: u64,
+    json: *const c_char,
+) -> c_int {
+    // SAFETY: as the caller promises.
+    let Some(window) = (unsafe { window.as_ref() }) else {
+        return 0;
+    };
+    // SAFETY: as the caller promises.
+    let Some(json) = (unsafe { string(json) }) else {
+        return 0;
+    };
+    window
+        .update(|root, window, cx| root.edit(document, &json, window, cx))
+        .unwrap_or(false) as c_int
 }

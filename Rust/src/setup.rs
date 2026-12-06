@@ -36,6 +36,10 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(Languages(languages));
 
     editor::init(cx);
+    // What draws a diagnostic's message. Without it the editor shows no hover at all where
+    // there is a diagnostic. The rest of what this sets up is for a workspace, and waits for
+    // one for ever.
+    diagnostics::init(cx);
 
     // Zed's default key map binds keys in every part of Zed. The bindings to actions of parts
     // that are not here (the panels, the terminal, the agent) do not load; the editor's do.

@@ -9,6 +9,7 @@ mod display;
 pub mod ffi;
 mod outbox;
 pub mod platform;
+mod providers;
 pub mod root;
 mod runtime;
 mod setup;

@@ -215,6 +215,8 @@ impl Platform for NucleantPlatform {
                 document_changed: None,
                 selection_changed: None,
                 language_changed: None,
+                request: None,
+                request_cancelled: None,
             },
         });
         let state = WindowState::new(handle, config, self.0.renderer_context.clone())?;

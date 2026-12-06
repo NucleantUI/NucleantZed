@@ -6,9 +6,10 @@ nothing else. The plan is [README.md](README.md).
 
 ## Where it stands
 
-2026-12-06: phases 0 to 5 are done. Zed's editor is in a `ZedEditorView`,
-typed into, with documents and a model. The language API (phase 6) and the
-demo (phase 7) are not started.
+2026-12-06: phases 0 to 6 are done. Zed's editor is in a `ZedEditorView`,
+typed into, with documents and a model, and an app supplies completions,
+snippets, diagnostics, hovers and code actions to it. The demo (phase 7) is
+not started.
 
 | Step | State | Notes |
 |---|---|---|
@@ -18,7 +19,7 @@ demo (phase 7) are not started.
 | 3 The editor | done | Tested in Rust: `an_editor_shows_text_in_its_language`. Looked at as pictures. |
 | 4 Input | done | Rust: `typing_and_keys_reach_the_buffer`, `the_pointer_selects_and_scrolls`. Swift: `ZedEditorTests`, `ZedKeyMapTests`. Not typed into by hand yet. |
 | 5 The model | done | `ZedEditorTests`. See "What changed from the plan". |
-| 6 The language API | not started | |
+| 6 The language API | done | Rust: `a_provider_fills_the_completion_list`, `diagnostics_and_hovers_show`, `the_host_offers_changes`, `edits_are_one_step_to_undo`. Swift: `ZedLanguageTests`. Looked at as pictures. |
 | 7 The demo | not started | |
 
 ## How to run it
@@ -37,7 +38,9 @@ NUCLEANT_LOCAL_DEV=1 swiftly run swift build && .build/debug/ZedFrameCheck
 
 - `cargo test --test host` owns the main thread (no test harness): it
   starts the runtime, opens windows that are on no screen, turns the run
-  loop by hand and reads every frame's IOSurface.
+  loop by hand and reads every frame's IOSurface. `NZED_TEST=<part of a
+  name>` runs only the tests named so; `NZED_DUMP=<folder>` writes the
+  frames a test looks at there, as `.bmp`.
 - After a change in `Rust/`, run `build_zed.py` again before the Swift
   side: Swift links the xcframework, not cargo's output.
 - `ZedFrameCheck` opens a real window for a few seconds, prints a `CHECK:`
@@ -84,6 +87,30 @@ NUCLEANT_LOCAL_DEV=1 swiftly run swift build && .build/debug/ZedFrameCheck
 - **The test patterns are reachable from Swift** as `@_spi(Checks)`
   (`ZedWindowContent`, and the `ZedEditorBase` initializer that takes
   one), for the check app. They are not in the public API.
+- **Providers are set, not conformed to** (6.4, 6.6, 6.7).
+  `editor.setCompletionProvider(_:)`, `setHoverProvider(_:)`,
+  `setCodeActionProvider(_:)`, each generic over the provider and each
+  with a `remove…` beside it. The editor asks only for what a provider was
+  set for, and holds a provider weakly, as it holds its model: the model
+  is usually the provider, or owns it.
+- **Code actions are a menu of ours, not Zed's** (6.7). See "Found at the
+  edge". The host is asked when the user presses the key Zed binds to its
+  own menu (command-period), about the selection; the answer is a
+  `ui::ContextMenu` under the caret, in the window's root view. Choosing
+  an entry makes its edits through the editor, as one transaction.
+- **`ZedDocument.apply(_:)`** makes a list of `ZedTextEdit`s as one step
+  to undo: what a code action does, for an app to do itself.
+- **The snippet library is Swift's** (6.4). `setSnippets(_:for:)` keeps
+  them by language; they are added to what the completion provider
+  answered, or are the whole answer when there is none.
+- **Shown text is a struct** (6.3): `ZedText`, with a kind (`plain`,
+  `markdown`, `code`), where the plan had an enum with payloads. It
+  encodes as what the Rust side reads with no coding written by hand.
+- **The host is told when the editor stops waiting**
+  (`request_cancelled`), and the task the provider runs in is cancelled
+  then. 6.2 only had late answers dropped.
+- **Not built of 6.3:** a completion's kind is there, a code action's kind
+  is not (nothing would show it).
 
 ## Decisions
 
@@ -158,14 +185,77 @@ counts them. The licence is not a choice, only something to know.
 - **A frame is asked for by the window, not only by GPUI.** A new window,
   a new size and a window shown again each force the next frame
   (`force_render`), since the host's texture has nothing right in it then.
+- **How a completion says it is a snippet** (6.4's check): by being one a
+  language server sent. `Completion::is_snippet` looks at nothing but the
+  LSP item inside `CompletionSource::Lsp`. So every completion of the
+  host's is made as one, under the server number Zed's own snippets carry
+  (`usize::MAX`, no server's). That is also where the editor reads the
+  kind and the sort text from.
+- **The editor names the typed character only if the buffer has it** among
+  its completion triggers. So the host's trigger characters are given to
+  each buffer (`Buffer::set_completion_triggers`), under that same server
+  number.
+- **What of a diagnostic shows with no project** (6.5's check): all of it.
+  The underline, the mark in the scroll bar, the message when the pointer
+  is over it, and "go to diagnostic" (F8) with the message under the
+  line. Two things had to be there for the last three: a
+  `SemanticsProvider` on the editor (no hover of any kind is shown
+  without one), and Zed's `diagnostics` crate set up (it draws the
+  message; where there is a diagnostic and nothing to draw it, the editor
+  shows no hover at all, the host's included). Zed draws no mark in the
+  gutter for a diagnostic.
+- **`ProjectTransaction` can be made with no project** (6.7's check): it
+  is a map from buffers to transactions. It turned out not to be needed.
+- **An edit made later needs anchors that do not grow.** A completion's
+  further edit at line 1, column 1, anchored the way a range being typed
+  into is, took the completed word with it when the word started there.
+  Edits hold on to exactly their text (`HostRange::edit_anchors`).
+- **A menu in a window that does not have the keys is taken down at
+  once.** GPUI treats nothing as focused in an inactive window, and Zed's
+  context menu goes away when it loses focus. A view that shows the
+  editor makes its window active when it gets the keys; a test that wants
+  the menu says `.focusChanged(true)` first, as the view would.
+- **Undoing an edit made straight on the buffer logs "No selection history
+  for undone transaction".** Edits from the host go through the editor
+  (`Editor::transact`), which keeps the caret's place with them.
 
 ## Found at the edge
 
 What Zed or another Nucleant repo lacks for this, written down and not
 changed from here.
 
-Nothing yet.
+- **Zed `v1.30.2`: an editor with no project cannot be given code
+  actions, and could not apply one.** The plan read
+  `add_code_action_provider` at `v1.31.0`; at the pinned release the
+  editor's list of code action providers is private and filled only with
+  the project (`editor.rs`, `code_action_providers`). And
+  `confirm_code_action` returns before applying anything when the editor
+  has no workspace (`code_actions.rs`, `self.workspace()?`), by key and by
+  a click on the menu alike. A workspace needs a project, a client and
+  Zed's own database. So Zed's code action menu is not used: see "What
+  changed from the plan". If a later Zed lets a provider be added and
+  applies an action without a workspace, the menu of ours can go.
+
+## Not built
+
+Of what a language server answers, and the editor has a place for:
+
+- inlay hints, go to definition, rename, document highlights, semantic
+  tokens: the `SemanticsProvider` answers "nothing" for each;
+- signature help;
+- documentation fetched late for the selected completion
+  (`resolve_completions`), and a list that is asked for again as more is
+  typed (`is_incomplete`): the host answers once, with everything;
+- a diagnostic's related places, and a message in markdown.
+
+Each is the same pattern as a hover: a kind of request, a JSON answer.
 
 ## Not checked
 
-Nothing yet.
+- **A hover's JSON as Swift writes it** is checked only by its keys being
+  the ones the Rust test's JSON has: nothing in `swift test` can see a
+  hover. Completions, diagnostics, code actions and edits are each read
+  back through what they did.
+- **The menu of code actions when the text is scrolled sideways.** Its
+  place is worked out from the caret's column, without the scroll.
+- **Nobody has typed into it by hand yet**, in a window, with a keyboard.

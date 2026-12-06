@@ -13,11 +13,12 @@ use std::{
 use nucleant_zed::{
     ffi::{
         nzed_document_copy_language, nzed_document_copy_text, nzed_document_create,
-        nzed_document_select, nzed_document_selection, nzed_document_set_text, nzed_document_show,
-        nzed_runtime_start, nzed_string_free, nzed_window, nzed_window_create, nzed_window_destroy,
-        nzed_window_frame, nzed_window_key_down, nzed_window_mouse_down, nzed_window_mouse_move,
-        nzed_window_mouse_up, nzed_window_scroll, nzed_window_set_active, nzed_window_set_dark,
-        nzed_window_set_shown, nzed_window_set_size, nzed_zed_version,
+        nzed_document_edit, nzed_document_select, nzed_document_selection,
+        nzed_document_set_diagnostics, nzed_runtime_start, nzed_string_free, nzed_window,
+        nzed_window_answer, nzed_window_create, nzed_window_destroy, nzed_window_frame,
+        nzed_window_key_down, nzed_window_mouse_down, nzed_window_mouse_move, nzed_window_mouse_up,
+        nzed_window_scroll, nzed_window_set_active, nzed_window_set_dark,
+        nzed_window_set_providers, nzed_window_set_shown, nzed_window_set_size, nzed_zed_version,
     },
     platform::nzed_runtime_callbacks,
     root::CYCLE_COLORS,
@@ -117,6 +118,26 @@ enum Told {
     },
 }
 
+/// Something the editor asked its host.
+#[derive(Debug, Clone, PartialEq)]
+struct Request {
+    id: u64,
+    kind: i32,
+    document: u64,
+    start: (u32, u32),
+    end: (u32, u32),
+    text: Option<String>,
+}
+
+const REQUEST_COMPLETIONS: i32 = 0;
+const REQUEST_HOVER: i32 = 1;
+
+const REQUEST_CODE_ACTIONS: i32 = 2;
+
+const PROVIDER_COMPLETIONS: u32 = 1;
+const PROVIDER_HOVER: u32 = 2;
+const PROVIDER_CODE_ACTIONS: u32 = 4;
+
 /// What a window's callbacks write to.
 struct Host {
     wanted: Cell<bool>,
@@ -126,6 +147,8 @@ struct Host {
     /// Keep every pixel of every frame.
     keeps_pixels: bool,
     told: RefCell<Vec<Told>>,
+    requests: RefCell<Vec<Request>>,
+    cancelled: RefCell<Vec<u64>>,
 }
 
 impl Host {
@@ -136,6 +159,8 @@ impl Host {
             frames: RefCell::new(Vec::new()),
             keeps_pixels: false,
             told: RefCell::new(Vec::new()),
+            requests: RefCell::new(Vec::new()),
+            cancelled: RefCell::new(Vec::new()),
         })
     }
 
@@ -153,8 +178,52 @@ impl Host {
             document_changed: Some(document_changed),
             selection_changed: Some(selection_changed),
             language_changed: Some(language_changed),
+            request: Some(request),
+            request_cancelled: Some(request_cancelled),
         }
     }
+
+    /// The last thing asked, of `kind`.
+    fn last_request(&self, kind: i32) -> Option<Request> {
+        let requests = self.requests.borrow();
+        requests.iter().rev().find(|it| it.kind == kind).cloned()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "C" fn request(
+    userdata: *mut c_void,
+    id: u64,
+    kind: i32,
+    document: u64,
+    line: u32,
+    column: u32,
+    end_line: u32,
+    end_column: u32,
+    text: *const c_char,
+) {
+    // SAFETY: `userdata` is the `Host` the window was made with, which outlives it, and `text`
+    // is null or a NUL-terminated string for this call.
+    let (host, text) = unsafe {
+        (
+            &*userdata.cast::<Host>(),
+            (!text.is_null()).then(|| CStr::from_ptr(text).to_string_lossy().into_owned()),
+        )
+    };
+    host.requests.borrow_mut().push(Request {
+        id,
+        kind,
+        document,
+        start: (line, column),
+        end: (end_line, end_column),
+        text,
+    });
+}
+
+extern "C" fn request_cancelled(userdata: *mut c_void, id: u64) {
+    // SAFETY: as above.
+    let host = unsafe { &*userdata.cast::<Host>() };
+    host.cancelled.borrow_mut().push(id);
 }
 
 extern "C" fn frame_wanted(userdata: *mut c_void) {
@@ -399,6 +468,42 @@ fn open_editor(
     };
     assert_ne!(document, 0);
     (window, document)
+}
+
+fn answer(window: *mut nzed_window, request: u64, json: &str) {
+    let json = CString::new(json).unwrap();
+    // SAFETY: `window` is live, and the string outlives the call.
+    unsafe { nzed_window_answer(window, request, json.as_ptr()) };
+}
+
+fn set_providers(window: *mut nzed_window, providers: u32, triggers: &str) {
+    let triggers = CString::new(triggers).unwrap();
+    // SAFETY: `window` is live, and the string outlives the call.
+    unsafe { nzed_window_set_providers(window, providers, triggers.as_ptr()) };
+}
+
+fn set_diagnostics(window: *mut nzed_window, document: u64, source: &str, json: &str) -> bool {
+    let (source, json) = (CString::new(source).unwrap(), CString::new(json).unwrap());
+    // SAFETY: `window` is live, and the strings outlive the call.
+    unsafe { nzed_document_set_diagnostics(window, document, source.as_ptr(), json.as_ptr()) != 0 }
+}
+
+/// Types `typed` and waits for the editor to ask for completions at `place`.
+fn type_and_wait_for_question(
+    window: *mut nzed_window,
+    host: &Host,
+    typed: &str,
+    place: (u32, u32),
+) -> Request {
+    let asked_before = host.requests.borrow().len();
+    type_text(window, typed);
+    turn_until(window, host, "completions to be asked for", || {
+        host.requests.borrow().len() > asked_before
+            && host
+                .last_request(REQUEST_COMPLETIONS)
+                .is_some_and(|it| it.start == place)
+    });
+    host.last_request(REQUEST_COMPLETIONS).unwrap()
 }
 
 fn close(first: u32, second: u32) -> bool {
@@ -818,6 +923,404 @@ impl log::Log for Stderr {
     fn flush(&self) {}
 }
 
+fn a_provider_fills_the_completion_list() {
+    let host = Host::keeping_pixels();
+    let (window, document) = open_editor(&host, "", Some("Python"), None);
+    turn_until(window, &host, "the document to be Python", || {
+        language_of(window, document).as_deref() == Some("Python")
+    });
+    set_providers(window, PROVIDER_COMPLETIONS, ".");
+
+    // A letter asks, where the caret is after it. Nothing was typed to bring it up but a word.
+    let first = type_and_wait_for_question(window, &host, "p", (1, 2));
+    assert_eq!(
+        (first.document, first.end, &first.text),
+        (document, (1, 2), &None)
+    );
+
+    // The host has not answered, and the editor goes on taking keys: it asks again, and says
+    // it no longer waits for the first.
+    let second = type_and_wait_for_question(window, &host, "r", (1, 3));
+    assert_ne!(first.id, second.id);
+    assert_eq!(text_of(window, document), "pr");
+    turn_until(window, &host, "the first question to be let go", || {
+        host.cancelled.borrow().contains(&first.id)
+    });
+    // An answer to a question nobody waits for is dropped.
+    answer(window, first.id, r#"[{"label":"problem"}]"#);
+
+    let shown = host.frames.borrow().len();
+    answer(
+        window,
+        second.id,
+        r#"[
+            {"label":"property","kind":"class","sortText":"b"},
+            {"label":"print","kind":"function","detail":"print(*values)","sortText":"a",
+             "documentation":{"kind":"markdown","value":"Prints the **values**."},
+             "additionalEdits":[{"range":{"start":{"line":1,"column":1},
+                                          "end":{"line":1,"column":1}},
+                                 "text":"import sys\n"}]}
+        ]"#,
+    );
+    turn_until(window, &host, "the list to be drawn", || {
+        host.frames.borrow().len() > shown
+    });
+    turn_for(window, &host, 0.3);
+    host.frames.borrow().last().unwrap().dump("completions");
+
+    // The first of the list is the one sorted first, not the one given first. Taking it puts
+    // its text where the typed word was, and makes its further edit.
+    assert!(key(window, "enter", None, 0));
+    turn_until(window, &host, "the completion to be taken", || {
+        text_of(window, document) == "import sys\nprint"
+    });
+    // All of it is one step to undo.
+    turn_for(window, &host, 0.5);
+    assert!(key(window, "z", None, COMMAND));
+    assert_eq!(text_of(window, document), "pr");
+    assert!(key(window, "z", None, COMMAND | SHIFT));
+    assert_eq!(text_of(window, document), "import sys\nprint");
+
+    // A character of the host's own asks too, and the host is told which.
+    let dotted = type_and_wait_for_question(window, &host, ".", (2, 7));
+    assert_eq!(dotted.text.as_deref(), Some("."));
+    answer(window, dotted.id, "[]");
+
+    // A snippet: its body goes in with the first tab stop selected, and tab goes to the next.
+    assert!(key(window, "a", None, COMMAND));
+    assert!(key(window, "backspace", None, 0));
+    assert_eq!(text_of(window, document), "");
+    let snippet = type_and_wait_for_question(window, &host, "fo", (1, 3));
+    answer(
+        window,
+        snippet.id,
+        r#"[{"label":"for","kind":"snippet","isSnippet":true,
+             "insertText":"for ${1:item} in ${2:items}:\n\t${0:pass}"}]"#,
+    );
+    turn_for(window, &host, 0.3);
+    assert!(key(window, "enter", None, 0));
+    turn_until(window, &host, "the snippet to go in", || {
+        text_of(window, document).starts_with("for item in items:\n")
+    });
+    assert_eq!(selection_of(window, document), ((1, 9), (1, 5)));
+    assert!(key(window, "tab", None, 0));
+    assert_eq!(selection_of(window, document), ((1, 18), (1, 13)));
+    type_text(window, "xs");
+    assert!(text_of(window, document).starts_with("for item in xs:\n"));
+
+    // With no provider the host is not asked.
+    turn_for(window, &host, 0.2);
+    set_providers(window, 0, "");
+    let asked = host.requests.borrow().len();
+    assert!(key(window, "a", None, COMMAND));
+    type_text(window, "pri");
+    turn_for(window, &host, 0.3);
+    assert_eq!(host.requests.borrow().len(), asked);
+
+    // SAFETY: `window` is live, and not used after this.
+    unsafe { nzed_window_destroy(window) };
+}
+
+/// The pixels that differ between two frames, in the left part of the rows given: where the
+/// text is, and not the scroll bar.
+fn differences(first: &Frame, second: &Frame, rows: std::ops::Range<usize>) -> usize {
+    let width = first.surface_width;
+    assert_eq!(width, second.surface_width);
+    rows.flat_map(|row| (0..width * 6 / 10).map(move |column| row * width + column))
+        .filter(|&at| first.pixels[at] != second.pixels[at])
+        .count()
+}
+
+fn diagnostics_and_hovers_show() {
+    let host = Host::keeping_pixels();
+    let text = "x = 1\ny = oops\nz = 3\n\n\n";
+    let (window, document) = open_editor(&host, text, Some("Python"), None);
+    turn_until(window, &host, "the document to be Python", || {
+        language_of(window, document).as_deref() == Some("Python")
+    });
+    turn_for(window, &host, 0.2);
+
+    let press = |x: f64, y: f64| {
+        // SAFETY: `window` is live.
+        unsafe {
+            nzed_window_mouse_move(window, x, y, 0, 0);
+            nzed_window_mouse_down(window, x, y, 0, 1);
+            nzed_window_mouse_up(window, x, y, 0, 1);
+        }
+    };
+    // Where things are, found by pressing and asking where the caret went.
+    let line_height = (8..80)
+        .map(f64::from)
+        .find(|&y| {
+            press(300., y);
+            selection_of(window, document).0.0 == 2
+        })
+        .expect("a second line within 80 points");
+    let y = line_height * 1.5;
+    // The middle of "oops": between its second and third letters.
+    let oops_x = (40..300)
+        .map(f64::from)
+        .find(|&x| {
+            press(x, y);
+            selection_of(window, document).0 == (2, 7)
+        })
+        .expect("a place in the middle of oops");
+
+    // The caret out of the way, on the last line, and the pointer too.
+    // SAFETY: `window` is live.
+    unsafe {
+        nzed_document_select(window, document, 6, 1, 6, 1);
+        nzed_window_mouse_move(window, 300., line_height * 8., 0, 0);
+    }
+    turn_for(window, &host, 0.3);
+    let plain = host.frames.borrow().last().cloned().unwrap();
+    let second_line = line_height as usize..(line_height * 2.) as usize + 4;
+    let rest = (line_height * 2.) as usize + 4..(line_height * 4.) as usize;
+
+    // An error on line 2 is drawn on line 2.
+    assert!(!set_diagnostics(window, document, "lint", "not json"));
+    assert!(set_diagnostics(
+        window,
+        document,
+        "lint",
+        r#"[{"range":{"start":{"line":2,"column":5},"end":{"line":2,"column":9}},
+             "severity":"error","message":"oops is not defined","code":"E1"}]"#,
+    ));
+    turn_for(window, &host, 0.3);
+    let marked = host.frames.borrow().last().cloned().unwrap();
+    marked.dump("diagnostic");
+    assert!(differences(&plain, &marked, second_line.clone()) > 10);
+    assert_eq!(differences(&plain, &marked, rest.clone()), 0);
+
+    // The pointer over it brings up what it says, below.
+    // SAFETY: `window` is live.
+    unsafe { nzed_window_mouse_move(window, oops_x, y, 0, 0) };
+    turn_for(window, &host, 1.0);
+    let explained = host.frames.borrow().last().cloned().unwrap();
+    explained.dump("diagnostic-hover");
+    assert!(
+        differences(&marked, &explained, 0..explained.surface_height) > 500,
+        "the diagnostic's message is shown"
+    );
+    assert!(
+        host.last_request(REQUEST_HOVER).is_none(),
+        "no hover provider"
+    );
+
+    // Another source's diagnostics are its own: setting none for it leaves the error.
+    // SAFETY: `window` is live.
+    unsafe { nzed_window_mouse_move(window, 300., line_height * 8., 0, 0) };
+    assert!(set_diagnostics(window, document, "types", "[]"));
+    turn_for(window, &host, 0.6);
+    let still = host.frames.borrow().last().cloned().unwrap();
+    assert_eq!(differences(&marked, &still, second_line.clone()), 0);
+    // None from the source that set it, and it is gone.
+    assert!(set_diagnostics(window, document, "lint", "[]"));
+    turn_for(window, &host, 0.3);
+    let cleared = host.frames.borrow().last().cloned().unwrap();
+    assert_eq!(differences(&plain, &cleared, second_line.clone()), 0);
+
+    // With a hover provider the host is asked what is under the pointer, counted from 1.
+    set_providers(window, PROVIDER_HOVER, "");
+    // SAFETY: `window` is live.
+    unsafe { nzed_window_mouse_move(window, oops_x, y, 0, 0) };
+    turn_until(window, &host, "a hover to be asked for", || {
+        host.last_request(REQUEST_HOVER).is_some()
+    });
+    let hover = host.last_request(REQUEST_HOVER).unwrap();
+    assert_eq!(hover.document, document);
+    assert_eq!(hover.start.0, 2);
+    assert!((6..=7).contains(&hover.start.1), "column {}", hover.start.1);
+    answer(
+        window,
+        hover.id,
+        r#"{"contents":[{"kind":"code","value":"oops: int","language":"Python"},
+                        {"kind":"markdown","value":"A **mistake**."}],
+            "range":{"start":{"line":2,"column":5},"end":{"line":2,"column":9}}}"#,
+    );
+    turn_for(window, &host, 1.0);
+    let hovered = host.frames.borrow().last().cloned().unwrap();
+    hovered.dump("hover");
+    assert!(
+        differences(&cleared, &hovered, 0..hovered.surface_height) > 500,
+        "the hover is shown"
+    );
+
+    // "Go to diagnostic" finds one the host set, and shows what it says under its line.
+    assert!(set_diagnostics(
+        window,
+        document,
+        "lint",
+        r#"[{"range":{"start":{"line":2,"column":5},"end":{"line":2,"column":9}},
+             "severity":"warning","message":"oops is not defined"}]"#,
+    ));
+    // SAFETY: `window` is live.
+    unsafe {
+        nzed_window_mouse_move(window, 300., line_height * 8., 0, 0);
+        nzed_document_select(window, document, 1, 1, 1, 1);
+    }
+    turn_for(window, &host, 0.3);
+    assert!(key(window, "f8", None, 0));
+    turn_for(window, &host, 0.3);
+    assert_eq!(selection_of(window, document).0, (2, 5));
+    host.frames
+        .borrow()
+        .last()
+        .unwrap()
+        .dump("diagnostic-gone-to");
+
+    // SAFETY: `window` is live, and not used after this.
+    unsafe { nzed_window_destroy(window) };
+}
+
+fn the_host_offers_changes() {
+    let host = Host::keeping_pixels();
+    let (window, document) = open_editor(&host, "y = oops\n", None, None);
+    turn_for(window, &host, 0.2);
+
+    let press = |x: f64, y: f64| {
+        // SAFETY: `window` is live.
+        unsafe {
+            nzed_window_mouse_move(window, x, y, 0, 0);
+            nzed_window_mouse_down(window, x, y, 0, 1);
+            nzed_window_mouse_up(window, x, y, 0, 1);
+        }
+    };
+    // Where things are, found by pressing and asking where the caret went.
+    let line_height = (8..80)
+        .map(f64::from)
+        .find(|&y| {
+            press(300., y);
+            selection_of(window, document).0.0 == 2
+        })
+        .expect("a second line within 80 points");
+    let oops_x = (40..300)
+        .map(f64::from)
+        .find(|&x| {
+            press(x, line_height / 2.);
+            selection_of(window, document).0 == (1, 5)
+        })
+        .expect("the start of oops");
+
+    // Asks for the menu, with "oops" selected, and waits for the host to be asked.
+    let ask = || {
+        let asked = host.requests.borrow().len();
+        // SAFETY: `window` is live.
+        unsafe { nzed_document_select(window, document, 1, 9, 1, 5) };
+        assert!(key(window, ".", None, COMMAND));
+        turn_until(window, &host, "the changes to be asked for", || {
+            host.requests.borrow().len() > asked
+        });
+        let request = host.last_request(REQUEST_CODE_ACTIONS).unwrap();
+        assert_eq!(
+            (request.document, request.start, request.end),
+            (document, (1, 5), (1, 9))
+        );
+        request
+    };
+    let changes = r#"[
+        {"title":"Rename to whoops",
+         "edits":[{"range":{"start":{"line":1,"column":5},"end":{"line":1,"column":9}},
+                   "text":"whoops"}]},
+        {"title":"Remove the line",
+         "edits":[{"range":{"start":{"line":1,"column":1},"end":{"line":2,"column":1}},
+                   "text":""}]}
+    ]"#;
+
+    // Nobody to ask: the key is the editor's, which has nothing to show.
+    let asked = host.requests.borrow().len();
+    key(window, ".", None, COMMAND);
+    turn_for(window, &host, 0.2);
+    assert_eq!(host.requests.borrow().len(), asked);
+
+    set_providers(window, PROVIDER_CODE_ACTIONS, "");
+    let before = host.frames.borrow().last().cloned().unwrap();
+    let request = ask();
+    answer(window, request.id, changes);
+    turn_for(window, &host, 0.3);
+    let offered = host.frames.borrow().last().cloned().unwrap();
+    offered.dump("code-actions");
+    assert!(
+        differences(&before, &offered, 0..offered.surface_height) > 500,
+        "the menu is shown"
+    );
+
+    // The first one is the one selected. Taking it makes its edit, as one step to undo, and
+    // the keys are the editor's again afterwards.
+    assert!(key(window, "enter", None, 0));
+    turn_until(window, &host, "the change to be made", || {
+        text_of(window, document) == "y = whoops\n"
+    });
+    turn_for(window, &host, 0.2);
+    assert!(key(window, "z", None, COMMAND));
+    assert_eq!(text_of(window, document), "y = oops\n");
+
+    // The second one. What was typed while the host thought does not move its edit.
+    let request = ask();
+    // SAFETY: `window` is live.
+    unsafe { nzed_document_select(window, document, 2, 1, 2, 1) };
+    type_text(window, "z");
+    assert_eq!(text_of(window, document), "y = oops\nz");
+    answer(window, request.id, changes);
+    turn_for(window, &host, 0.3);
+    assert!(key(window, "down", None, 0));
+    assert!(key(window, "enter", None, 0));
+    turn_until(window, &host, "the line to go", || {
+        text_of(window, document) == "z"
+    });
+
+    turn_for(window, &host, 0.5);
+    assert!(key(window, "z", None, COMMAND));
+    assert_eq!(text_of(window, document), "y = oops\nz");
+
+    // The pointer chooses too: the menu is under the selection's line, its first entry first.
+    let request = ask();
+    answer(window, request.id, changes);
+    turn_for(window, &host, 0.3);
+    press(oops_x + 90., line_height * 1.7);
+    turn_until(window, &host, "the pressed change to be made", || {
+        text_of(window, document) == "y = whoops\nz"
+    });
+    turn_for(window, &host, 0.5);
+    assert!(key(window, "z", None, COMMAND));
+    assert_eq!(text_of(window, document), "y = oops\nz");
+
+    // Escape takes the menu down and changes nothing.
+    let request = ask();
+    answer(window, request.id, changes);
+    turn_for(window, &host, 0.3);
+    assert!(key(window, "escape", None, 0));
+    turn_for(window, &host, 0.2);
+    type_text(window, "!");
+    assert_eq!(text_of(window, document), "y = !\nz");
+
+    // SAFETY: `window` is live, and not used after this.
+    unsafe { nzed_window_destroy(window) };
+}
+
+fn edits_are_one_step_to_undo() {
+    let host = Host::new(&[]);
+    let (window, document) = open_editor(&host, "one two\nthree\n", None, None);
+    turn_for(window, &host, 0.1);
+    let edit = |json: &str| {
+        let json = CString::new(json).unwrap();
+        // SAFETY: `window` is live, and the string outlives the call.
+        unsafe { nzed_document_edit(window, document, json.as_ptr()) != 0 }
+    };
+    assert!(!edit("{}"));
+    // Both ranges are against the text as it was before either edit.
+    assert!(edit(
+        r#"[{"range":{"start":{"line":1,"column":1},"end":{"line":1,"column":4}},"text":"1"},
+            {"range":{"start":{"line":2,"column":1},"end":{"line":2,"column":6}},"text":"3"}]"#
+    ));
+    assert_eq!(text_of(window, document), "1 two\n3\n");
+    assert!(key(window, "z", None, COMMAND));
+    assert_eq!(text_of(window, document), "one two\nthree\n");
+
+    // SAFETY: `window` is live, and not used after this.
+    unsafe { nzed_window_destroy(window) };
+}
+
 fn main() {
     log::set_logger(&Stderr).ok();
     log::set_max_level(log::LevelFilter::Warn);
@@ -835,7 +1338,7 @@ fn main() {
     // SAFETY: null callbacks are allowed.
     assert_eq!(unsafe { nzed_runtime_start(ptr::null()) }, 1);
 
-    let tests: [(&str, fn()); 6] = [
+    let tests: [(&str, fn()); 10] = [
         (
             "the_version_is_the_pinned_zed",
             the_version_is_the_pinned_zed,
@@ -857,8 +1360,23 @@ fn main() {
             "the_pointer_selects_and_scrolls",
             the_pointer_selects_and_scrolls,
         ),
+        (
+            "a_provider_fills_the_completion_list",
+            a_provider_fills_the_completion_list,
+        ),
+        ("diagnostics_and_hovers_show", diagnostics_and_hovers_show),
+        ("the_host_offers_changes", the_host_offers_changes),
+        ("edits_are_one_step_to_undo", edits_are_one_step_to_undo),
     ];
+    // `NZED_TEST` names the tests to run, by a part of their names: all of them without it.
+    let only = std::env::var("NZED_TEST").ok();
     for (name, test) in tests {
+        if only
+            .as_ref()
+            .is_some_and(|only| !name.contains(only.as_str()))
+        {
+            continue;
+        }
         test();
         println!("test {name} ... ok");
     }

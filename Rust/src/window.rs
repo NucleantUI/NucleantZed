@@ -3,6 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     ffi::{c_char, c_void},
     rc::Rc,
     sync::Arc,
@@ -27,7 +28,7 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
 
-use crate::{display::NucleantDisplay, slot::Slot};
+use crate::{display::NucleantDisplay, providers::Requests, slot::Slot};
 
 /// What a window tells its host. Every function is called on the main thread.
 #[repr(C)]
@@ -61,6 +62,25 @@ pub struct nzed_window_callbacks {
     /// A document has a language, or another one: its name, or "" for none.
     pub language_changed:
         Option<extern "C" fn(userdata: *mut c_void, document: u64, language: *const c_char)>,
+    /// The editor asks something about a range of a document: an `nzed_request`. `text` is the
+    /// character that was typed, for completions one brought up, and null otherwise. Answer
+    /// with `nzed_window_answer` and the same `request`, now or later.
+    pub request: Option<
+        extern "C" fn(
+            userdata: *mut c_void,
+            request: u64,
+            kind: i32,
+            document: u64,
+            line: u32,
+            column: u32,
+            end_line: u32,
+            end_column: u32,
+            text: *const c_char,
+        ),
+    >,
+    /// The editor stopped waiting for the answer to `request`. One that still comes is
+    /// dropped.
+    pub request_cancelled: Option<extern "C" fn(userdata: *mut c_void, request: u64)>,
 }
 
 /// How a window starts out.
@@ -96,6 +116,12 @@ pub(crate) struct WindowState {
     frame_wanted: Cell<bool>,
     /// `None` once the host has let the window go.
     host: Cell<Option<nzed_window_callbacks>>,
+    /// The questions the host has not answered yet.
+    pub requests: Requests,
+    /// What the host answers: `NZED_PROVIDER_*`.
+    providers: Cell<u32>,
+    /// The characters that ask for completions when typed, besides those of a word.
+    completion_triggers: RefCell<BTreeSet<String>>,
 
     input_handler: Slot<PlatformInputHandler>,
     request_frame: Slot<Box<dyn FnMut(RequestFrameOptions)>>,
@@ -147,6 +173,9 @@ impl WindowState {
             force_next_frame: Cell::new(true),
             frame_wanted: Cell::new(false),
             host: Cell::new(Some(config.callbacks)),
+            requests: Requests::default(),
+            providers: Cell::new(0),
+            completion_triggers: RefCell::default(),
             input_handler: Slot::default(),
             request_frame: Slot::default(),
             input: Slot::default(),
@@ -302,6 +331,25 @@ impl WindowState {
 
     pub(crate) fn title(&self) -> String {
         self.title.borrow().clone()
+    }
+
+    /// Whether the host answers questions of this kind: one of `NZED_PROVIDER_*`.
+    pub(crate) fn provides(&self, provider: u32) -> bool {
+        self.providers.get() & provider != 0
+    }
+
+    pub(crate) fn set_providers(&self, providers: u32, completion_triggers: &str) {
+        self.providers.set(providers);
+        *self.completion_triggers.borrow_mut() = completion_triggers
+            .chars()
+            .map(|character| character.to_string())
+            .collect();
+    }
+
+    /// The characters that ask for completions when typed, besides those of a word: each a
+    /// string, as a buffer keeps them.
+    pub(crate) fn completion_triggers(&self) -> BTreeSet<String> {
+        self.completion_triggers.borrow().clone()
     }
 
     // MARK: GPUI's side.

@@ -21,6 +21,10 @@ multi_buffer = { path = "../Dependencies/zed/crates/multi_buffer" }
 text = { path = "../Dependencies/zed/crates/text" }
 project = { path = "../Dependencies/zed/crates/project" }
 lsp = { path = "../Dependencies/zed/crates/lsp" }
+collections = { path = "../Dependencies/zed/crates/collections" }
+clock = { path = "../Dependencies/zed/crates/clock" }
+# Draws what a diagnostic says, in the hover and under "go to diagnostic".
+diagnostics = { path = "../Dependencies/zed/crates/diagnostics" }
 fs = { path = "../Dependencies/zed/crates/fs" }
 node_runtime = { path = "../Dependencies/zed/crates/node_runtime" }
 settings = { path = "../Dependencies/zed/crates/settings" }

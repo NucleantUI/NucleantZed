@@ -20,6 +20,10 @@
 //      window, by id. What the window reports about them goes to the
 //      document, and then to the model through closures bound once,
 //      generically, by `attach(to:)`.
+//    * Language. What the editor asks (completions, a hover, the changes
+//      on offer) is put to the providers the app set, each in a task of its
+//      own, and their answers go back as JSON. What crosses is `ZedApi`'s
+//      types, encoded as they are.
 //    * Life. The window is made with the base, so an editor can be filled,
 //      and typed into, before any view shows it; it is laid out, but no
 //      pixel is drawn, until one does.
@@ -68,6 +72,7 @@ public final class ZedEditorBase {
     }
 
     isolated deinit {
+        for task in requests.values { task.cancel() }
         for document in documents.values {
             document.detach(text: copyText(document))
         }
@@ -172,9 +177,157 @@ public final class ZedEditorBase {
         send(ZedKeyMap.key(for: command), held: false)
     }
 
+    /// Makes `edits` in `document`, as one step to undo.
+    func edit(_ document: ZedDocument, _ edits: [ZedTextEdit]) {
+        guard let handle, document.base === self, let json = encoded(edits) else { return }
+        _ = json.withCString { nzed_document_edit(handle, document.documentID, $0) }
+    }
+
     private func withOptionalCString<R>(_ string: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
         guard let string else { return body(nil) }
         return string.withCString { body($0) }
+    }
+
+    /// `value` as the JSON the library reads.
+    private func encoded<Value: Encodable>(_ value: Value) -> String? {
+        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    // MARK: - The language API
+
+    // The providers, as closures: how the base asks them without being
+    // generic over them. Weakly, as the model's handlers are.
+    private var completionProvider:
+        (@MainActor (ZedDocument, ZedPosition, ZedCompletionContext) async -> [ZedCompletion])?
+    private var completionTriggers: Set<Character> = []
+    private var hoverProvider: (@MainActor (ZedDocument, ZedPosition) async -> ZedHover?)?
+    private var codeActionProvider: (@MainActor (ZedDocument, ZedRange) async -> [ZedCodeAction])?
+
+    /// The snippets of each language, by Zed's name for it.
+    private var snippets: [String: [ZedSnippet]] = [:]
+
+    /// The questions being answered, by the editor's number for each.
+    private var requests: [UInt64: Task<Void, Never>] = [:]
+
+    func setCompletionProvider<Provider: ZedCompletionProvider>(_ provider: Provider) {
+        completionTriggers = provider.completionTriggerCharacters
+        completionProvider = { [weak provider] document, position, context in
+            await provider?.completions(in: document, at: position, context: context) ?? []
+        }
+        providersChanged()
+    }
+
+    func removeCompletionProvider() {
+        completionProvider = nil
+        completionTriggers = []
+        providersChanged()
+    }
+
+    func setHoverProvider<Provider: ZedHoverProvider>(_ provider: Provider) {
+        hoverProvider = { [weak provider] document, position in
+            await provider?.hover(in: document, at: position)
+        }
+        providersChanged()
+    }
+
+    func removeHoverProvider() {
+        hoverProvider = nil
+        providersChanged()
+    }
+
+    func setCodeActionProvider<Provider: ZedCodeActionProvider>(_ provider: Provider) {
+        codeActionProvider = { [weak provider] document, range in
+            await provider?.codeActions(in: document, range: range) ?? []
+        }
+        providersChanged()
+    }
+
+    func removeCodeActionProvider() {
+        codeActionProvider = nil
+        providersChanged()
+    }
+
+    func setSnippets(_ snippets: [ZedSnippet], for language: String) {
+        self.snippets[language] = snippets.isEmpty ? nil : snippets
+        providersChanged()
+    }
+
+    /// Whether the library took them: false for a document that is not open
+    /// here.
+    @discardableResult
+    func setDiagnostics(_ diagnostics: [ZedDiagnostic], for document: ZedDocument, source: String) -> Bool {
+        guard let handle, document.base === self, let json = encoded(diagnostics) else { return false }
+        return source.withCString { source in
+            json.withCString { nzed_document_set_diagnostics(handle, document.documentID, source, $0) != 0 }
+        }
+    }
+
+    /// Tells the window what it may ask.
+    private func providersChanged() {
+        guard let handle else { return }
+        var providers: UInt32 = 0
+        // Snippets are completions: the list is asked for when there are any.
+        if completionProvider != nil || !snippets.isEmpty { providers |= UInt32(NZED_PROVIDER_COMPLETIONS) }
+        if hoverProvider != nil { providers |= UInt32(NZED_PROVIDER_HOVER) }
+        if codeActionProvider != nil { providers |= UInt32(NZED_PROVIDER_CODE_ACTIONS) }
+        String(completionTriggers.sorted()).withCString {
+            nzed_window_set_providers(handle, providers, $0)
+        }
+    }
+
+    /// The editor asks. The provider answers in a task of its own, in its
+    /// own time; the editor goes on meanwhile.
+    fileprivate func request(_ request: UInt64, kind: Int32, documentID: UInt64, range: ZedRange, text: String?) {
+        guard let document = documents[documentID] else {
+            answer(request, with: String?.none)
+            return
+        }
+        switch kind {
+        case Int32(NZED_REQUEST_COMPLETIONS):
+            let provider = completionProvider
+            let snippets = document.language.flatMap { self.snippets[$0] } ?? []
+            let context = ZedCompletionContext(triggerCharacter: text?.first)
+            requests[request] = Task { [weak self] in
+                var completions = await provider?(document, range.start, context) ?? []
+                guard !Task.isCancelled else { return }
+                completions += snippets.map {
+                    ZedCompletion.snippet($0.prefix, body: $0.body, detail: $0.description)
+                }
+                self?.answer(request, with: completions)
+            }
+        case Int32(NZED_REQUEST_HOVER):
+            let provider = hoverProvider
+            requests[request] = Task { [weak self] in
+                let hover = await provider?(document, range.start)
+                guard !Task.isCancelled else { return }
+                self?.answer(request, with: hover)
+            }
+        case Int32(NZED_REQUEST_CODE_ACTIONS):
+            let provider = codeActionProvider
+            requests[request] = Task { [weak self] in
+                let actions = await provider?(document, range) ?? []
+                guard !Task.isCancelled else { return }
+                self?.answer(request, with: actions)
+            }
+        default:
+            answer(request, with: String?.none)
+        }
+    }
+
+    /// The editor stopped waiting: more was typed, the pointer moved on.
+    fileprivate func requestCancelled(_ request: UInt64) {
+        requests.removeValue(forKey: request)?.cancel()
+    }
+
+    private func answer<Answer: Encodable>(_ request: UInt64, with answer: Answer?) {
+        requests[request] = nil
+        guard let handle else { return }
+        guard let answer, let json = encoded(answer) else {
+            nzed_window_answer(handle, request, nil)
+            return
+        }
+        json.withCString { nzed_window_answer(handle, request, $0) }
     }
 
     // What the window reports. Never from inside a call into it.
@@ -378,6 +531,21 @@ public final class ZedEditorBase {
             let base = ZedEditorBase.from(userdata)
             let name = String(cString: language)
             MainActor.assumeIsolated { base.languageChanged(id: document, language: name) }
+        }
+        callbacks.request = { userdata, request, kind, document, line, column, endLine, endColumn, text in
+            let base = ZedEditorBase.from(userdata)
+            let text = text.map { String(cString: $0) }
+            let range = ZedRange(
+                startLine: Int(line), startColumn: Int(column),
+                endLine: Int(endLine), endColumn: Int(endColumn)
+            )
+            MainActor.assumeIsolated {
+                base.request(request, kind: kind, documentID: document, range: range, text: text)
+            }
+        }
+        callbacks.request_cancelled = { userdata, request in
+            let base = ZedEditorBase.from(userdata)
+            MainActor.assumeIsolated { base.requestCancelled(request) }
         }
         return callbacks
     }

@@ -1,18 +1,29 @@
 //! What a window shows: the documents of an editor, one at a time. Or, for the checks of the path
 //! frames take, a pattern.
 
-use std::{collections::HashMap, ffi::CString, path::PathBuf, rc::Rc};
+use std::{collections::HashMap, ffi::CString, ops::Range, path::PathBuf, rc::Rc};
 
-use editor::{Editor, EditorEvent};
+use editor::{Editor, EditorEvent, actions::ToggleCodeActions};
 use gpui::{
-    AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div, rgb,
+    Anchor as Corner, AppContext, Context, DismissEvent, Entity, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, Styled, Subscription, Task, Window, anchored,
+    deferred, div, point, px, rgb,
 };
 use language::{Buffer, BufferEvent};
-use text::{Point, PointUtf16};
+use lsp::LanguageServerId;
+use text::{Point, PointUtf16, ToPoint};
 use theme::{ActiveTheme, SystemAppearance};
+use ui::ContextMenu;
 
-use crate::{outbox, setup::Languages, window::WindowState};
+use crate::{
+    outbox,
+    providers::{
+        self, HOST_SERVER, HostCodeAction, HostDiagnostic, HostEdit, HostPosition, HostProvider,
+        PROVIDES_CODE_ACTIONS, PROVIDES_COMPLETIONS, RequestKind,
+    },
+    setup::Languages,
+    window::WindowState,
+};
 
 /// What a window is made to show: an `nzed_content`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,28 +59,20 @@ struct Document {
     editor: Entity<Editor>,
     /// Counts the edits, so the host can tell whether the text it has is still the text.
     version: u64,
+    /// What stands in for a language server.
+    provider: Rc<HostProvider>,
     _subscriptions: [Subscription; 2],
 }
 
-/// A place in a document as the host counts it: line and column from 1, columns in UTF-16
-/// units.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct HostPosition {
-    pub line: u32,
-    pub column: u32,
-}
-
-impl HostPosition {
-    pub(crate) fn from_point(point: PointUtf16) -> Self {
-        Self {
-            line: point.row + 1,
-            column: point.column + 1,
-        }
-    }
-
-    pub(crate) fn to_point(self) -> PointUtf16 {
-        PointUtf16::new(self.line.saturating_sub(1), self.column.saturating_sub(1))
-    }
+/// The changes the host offers for a place, as a menu there.
+///
+/// The editor has a menu of its own for these, and no way to use it here: what fills it is
+/// the project's, and what applies a choice is the workspace's.
+struct ActionsMenu {
+    menu: Entity<ContextMenu>,
+    /// Where its top left corner goes, in the window.
+    position: gpui::Point<Pixels>,
+    _dismissed: Subscription,
 }
 
 /// A window's root view.
@@ -82,6 +85,11 @@ pub(crate) struct Root {
     /// The document shown.
     active: Option<u64>,
     next_document: u64,
+    /// The sources diagnostics came from. A buffer keeps each one's set under its place here.
+    diagnostic_sources: Vec<String>,
+    actions_menu: Option<ActionsMenu>,
+    /// The wait for the host's answer about what to put in that menu.
+    actions_asked: Option<Task<()>>,
     _appearance: Subscription,
 }
 
@@ -107,6 +115,9 @@ impl Root {
             documents: HashMap::new(),
             active: None,
             next_document: 1,
+            diagnostic_sources: Vec::new(),
+            actions_menu: None,
+            actions_asked: None,
             _appearance: appearance,
         }
     }
@@ -127,12 +138,24 @@ impl Root {
         self.next_document += 1;
 
         let languages = cx.global::<Languages>().0.clone();
+        let triggers = self.state.completion_triggers();
         let buffer = cx.new(|cx| {
-            let buffer = Buffer::local(text, cx);
+            let mut buffer = Buffer::local(text, cx);
             buffer.set_language_registry(languages);
+            buffer.set_completion_triggers(HOST_SERVER, triggers, cx);
             buffer
         });
-        let editor = cx.new(|cx| Editor::for_buffer(buffer.clone(), None, window, cx));
+        let provider = HostProvider::new(self.state.clone(), id);
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::for_buffer(buffer.clone(), None, window, cx);
+            // Always there: the editor shows no hover, a diagnostic's included, without one.
+            // Whether the host is asked for hovers is the provider's to check.
+            editor.set_semantics_provider(Some(provider.clone()));
+            if self.state.provides(PROVIDES_COMPLETIONS) {
+                editor.set_completion_provider(Some(provider.clone()));
+            }
+            editor
+        });
         let subscriptions = [
             cx.subscribe(&buffer, move |root, _, event: &BufferEvent, cx| {
                 root.buffer_event(id, event, cx)
@@ -147,6 +170,7 @@ impl Root {
                 buffer,
                 editor,
                 version: 0,
+                provider,
                 _subscriptions: subscriptions,
             },
         );
@@ -294,6 +318,253 @@ impl Root {
         Some(&self.documents.get(&self.active?)?.editor)
     }
 
+    // MARK: What the host supplies
+
+    /// Which questions the host answers (`NZED_PROVIDER_*`), and the characters that ask for
+    /// completions when typed.
+    pub(crate) fn set_providers(
+        &mut self,
+        providers: u32,
+        completion_triggers: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.set_providers(providers, &completion_triggers);
+        let completes = self.state.provides(PROVIDES_COMPLETIONS);
+        let triggers = self.state.completion_triggers();
+        for document in self.documents.values() {
+            let provider = document.provider.clone();
+            document.editor.update(cx, |editor, _| {
+                // With none the editor completes with the words of the buffer, as it does
+                // for a file no language server knows.
+                editor.set_completion_provider(completes.then_some(provider as _));
+            });
+            // The buffer keeps the characters: the editor tells a provider which one was
+            // typed only when the buffer has it.
+            document.buffer.update(cx, |buffer, cx| {
+                buffer.set_completion_triggers(HOST_SERVER, triggers.clone(), cx);
+            });
+        }
+    }
+
+    /// Replaces the diagnostics `source` set for the document with these, as JSON. `false`
+    /// when they cannot be read.
+    pub(crate) fn set_diagnostics(
+        &mut self,
+        id: u64,
+        source: String,
+        json: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Ok(diagnostics) = serde_json::from_str::<Vec<HostDiagnostic>>(json) else {
+            return false;
+        };
+        let Some(document) = self.documents.get(&id) else {
+            return true;
+        };
+        let server = match self.diagnostic_sources.iter().position(|it| *it == source) {
+            Some(server) => server,
+            None => {
+                self.diagnostic_sources.push(source.clone());
+                self.diagnostic_sources.len() - 1
+            }
+        };
+        document.buffer.update(cx, |buffer, cx| {
+            let set = providers::diagnostic_set(diagnostics, &source, server, &buffer.snapshot());
+            buffer.update_diagnostics(LanguageServerId(server), set, cx);
+        });
+        true
+    }
+
+    /// Makes the edits, given as JSON, as one step to undo. Their ranges are all against the
+    /// text as it is now. `false` when they cannot be read.
+    pub(crate) fn edit(
+        &mut self,
+        id: u64,
+        json: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Ok(edits) = serde_json::from_str::<Vec<HostEdit>>(json) else {
+            return false;
+        };
+        if let Some(document) = self.documents.get(&id) {
+            let snapshot = document.buffer.read(cx).snapshot();
+            let edits = edits
+                .into_iter()
+                .map(|edit| (edit.range.points(&snapshot), edit.text))
+                .collect();
+            self.apply_edits(id, edits, window, cx);
+        }
+        true
+    }
+
+    /// Through the editor, so that undoing them puts the caret back too.
+    fn apply_edits(
+        &mut self,
+        id: u64,
+        edits: Vec<(Range<Point>, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.documents.get(&id) else {
+            return;
+        };
+        document.buffer.update(cx, |buffer, _| {
+            buffer.finalize_last_transaction();
+        });
+        document.editor.update(cx, |editor, cx| {
+            editor.transact(window, cx, |editor, _, cx| editor.edit(edits, cx));
+        });
+        document.buffer.update(cx, |buffer, _| {
+            buffer.finalize_last_transaction();
+        });
+    }
+
+    // MARK: The changes the host offers
+
+    /// Asks the host what it offers for the selection of the document shown, and puts the
+    /// answer up as a menu under the caret. Or takes the menu down, when it is up.
+    fn toggle_code_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.actions_asked = None;
+        if self.actions_menu.is_some() {
+            self.dismiss_code_actions(window, cx);
+            return;
+        }
+        let Some(id) = self.active else {
+            return;
+        };
+        let Some(document) = self.documents.get(&id) else {
+            return;
+        };
+        let snapshot = document.buffer.read(cx).snapshot();
+        let (range, position) = document.editor.update(cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            let selection = editor.selections.newest::<PointUtf16>(&display);
+            let range =
+                HostPosition::from_point(selection.start)..HostPosition::from_point(selection.end);
+
+            // Where the line under the caret starts, in the window: the editor's place, its
+            // gutter, and the caret's place in its text.
+            let editor_snapshot = editor.snapshot(window, cx);
+            let caret = editor.selections.newest_anchor().head();
+            let caret = editor.to_pixel_point(caret, &editor_snapshot, window, cx);
+            let style = editor.style(cx).clone();
+            let font = window.text_system().resolve_font(&style.text.font());
+            let font_size = style.text.font_size.to_pixels(window.rem_size());
+            let line_height = style.text.line_height_in_pixels(window.rem_size());
+            let gutter = editor_snapshot.gutter_dimensions(font, font_size, &style, window, cx);
+            let origin = editor.last_bounds().map(|bounds| bounds.origin);
+            let position = origin.unwrap_or_default()
+                + caret.map_or(point(gutter.full_width(), line_height), |caret| {
+                    point(gutter.full_width() + caret.x, caret.y + line_height)
+                });
+            (range, position)
+        });
+
+        let pending = providers::ask(
+            &self.state,
+            cx.foreground_executor(),
+            RequestKind::CodeActions,
+            id,
+            range,
+            None,
+        );
+        self.actions_asked = Some(cx.spawn_in(window, async move |root, cx| {
+            let Some(json) = pending.answer().await else {
+                return;
+            };
+            let Some(actions) = providers::parse::<Vec<HostCodeAction>>("code actions", &json)
+            else {
+                return;
+            };
+            // Their edits hold on to the text they were made for, whatever was typed since.
+            let actions: Vec<_> = actions
+                .into_iter()
+                .map(|action| {
+                    let edits: Vec<_> = action
+                        .edits
+                        .into_iter()
+                        .map(|edit| (edit.range.edit_anchors(&snapshot), edit.text))
+                        .collect();
+                    (action.title, edits)
+                })
+                .collect();
+            root.update_in(cx, |root, window, cx| {
+                root.show_code_actions(id, actions, position, window, cx)
+            })
+            .ok();
+        }));
+    }
+
+    fn show_code_actions(
+        &mut self,
+        id: u64,
+        actions: Vec<(String, Vec<(Range<text::Anchor>, String)>)>,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if actions.is_empty() || self.active != Some(id) {
+            return;
+        }
+        let root = cx.weak_entity();
+        let menu = ContextMenu::build(window, cx, |mut menu, _, _| {
+            for (title, edits) in actions {
+                let root = root.clone();
+                menu = menu.entry(title, None, move |window, cx| {
+                    let edits = edits.clone();
+                    root.update(cx, |root, cx| root.apply_code_action(id, edits, window, cx))
+                        .ok();
+                });
+            }
+            menu
+        });
+        window.focus(&menu.focus_handle(cx), cx);
+        let dismissed = cx.subscribe_in(&menu, window, |root, _, _: &DismissEvent, window, cx| {
+            root.dismiss_code_actions(window, cx);
+        });
+        self.actions_menu = Some(ActionsMenu {
+            menu,
+            position,
+            _dismissed: dismissed,
+        });
+        cx.notify();
+    }
+
+    fn dismiss_code_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.actions_menu.take().is_none() {
+            return;
+        }
+        if let Some(editor) = self.active_editor() {
+            let focus = editor.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_code_action(
+        &mut self,
+        id: u64,
+        edits: Vec<(Range<text::Anchor>, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.documents.get(&id) else {
+            return;
+        };
+        let snapshot = document.buffer.read(cx).snapshot();
+        let edits = edits
+            .into_iter()
+            .map(|(range, text)| {
+                (
+                    range.start.to_point(&snapshot)..range.end.to_point(&snapshot),
+                    text,
+                )
+            })
+            .collect();
+        self.apply_edits(id, edits, window, cx);
+    }
+
     // MARK: What the host hears
 
     fn buffer_event(&mut self, id: u64, event: &BufferEvent, cx: &mut Context<Self>) {
@@ -370,7 +641,24 @@ impl Render for Root {
                     .font(font)
                     .text_color(colors.text)
                     .bg(colors.editor_background)
+                    // Before the editor hears of it: its own menu has nothing to show here.
+                    .capture_action(cx.listener(|root, _: &ToggleCodeActions, window, cx| {
+                        if root.state.provides(PROVIDES_CODE_ACTIONS) {
+                            cx.stop_propagation();
+                            root.toggle_code_actions(window, cx);
+                        }
+                    }))
                     .children(self.active_editor().cloned())
+                    .children(self.actions_menu.as_ref().map(|menu| {
+                        deferred(
+                            anchored()
+                                .position(menu.position)
+                                .anchor(Corner::TopLeft)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(menu.menu.clone()),
+                        )
+                        .with_priority(1)
+                    }))
             }
             Content::Quarters => div()
                 .size_full()

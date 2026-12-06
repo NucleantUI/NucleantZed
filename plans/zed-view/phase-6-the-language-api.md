@@ -20,7 +20,9 @@ quick fix changes the text.
   `document_highlights`, `definitions`, inlay hints, rename. The project
   is the usual one; ours stands in for it.
 - **`CodeActionProvider`**, added with `add_code_action_provider`.
-  `code_actions(buffer, range, …)` and `apply_code_action`.
+  `code_actions(buffer, range, …)` and `apply_code_action`. (Read at
+  `v1.31.0`. The pinned `v1.30.2` has the trait and no way to add one:
+  see [progress.md](progress.md), "Found at the edge".)
 
 **Only searched:** diagnostics. A buffer holds them by language server id
 (`Buffer::update_diagnostics`), and the editor underlines what the buffer

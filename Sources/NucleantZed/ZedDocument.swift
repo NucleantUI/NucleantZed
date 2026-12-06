@@ -114,6 +114,13 @@ public final class ZedDocument: Identifiable {
         base?.select(self, head: position, anchor: position)
     }
 
+    /// Makes `edits`, as one step to undo: each range is against the text
+    /// as it is before any of them. Nothing happens while no editor has the
+    /// document open.
+    public func apply(_ edits: [ZedTextEdit]) {
+        base?.edit(self, edits)
+    }
+
     /// The editor has the document now: its text is Zed's from here.
     func attach(to base: ZedEditorBase, id: UInt64) {
         self.base = base
