@@ -6,21 +6,23 @@ nothing else. The plan is [README.md](README.md).
 
 ## Where it stands
 
-2026-12-06: phases 0 to 6 are done. Zed's editor is in a `ZedEditorView`,
+2026-12-06: every phase is built. Zed's editor is in a `ZedEditorView`,
 typed into, with documents and a model, and an app supplies completions,
-snippets, diagnostics, hovers and code actions to it. The demo (phase 7) is
-not started.
+snippets, diagnostics, hovers and code actions to it. The demo,
+`Examples/ZedIDE`, is a code editor for a folder on top of it, and the
+repo has its README. What is left is under "Not checked": a person at the
+keyboard.
 
 | Step | State | Notes |
 |---|---|---|
-| 0 The package | done | The README (0.5's note on the licence) waits for phase 7. |
+| 0 The package | done | |
 | 1 GPUI in a texture | done | `Rust/tests/host.rs`. All three unknowns of 1.3 came out as hoped. |
 | 2 The view | done | `Examples/ZedFrameCheck` is 2.5's check. |
 | 3 The editor | done | Tested in Rust: `an_editor_shows_text_in_its_language`. Looked at as pictures. |
 | 4 Input | done | Rust: `typing_and_keys_reach_the_buffer`, `the_pointer_selects_and_scrolls`. Swift: `ZedEditorTests`, `ZedKeyMapTests`. Not typed into by hand yet. |
 | 5 The model | done | `ZedEditorTests`. See "What changed from the plan". |
 | 6 The language API | done | Rust: `a_provider_fills_the_completion_list`, `diagnostics_and_hovers_show`, `the_host_offers_changes`, `edits_are_one_step_to_undo`. Swift: `ZedLanguageTests`. Looked at as pictures. |
-| 7 The demo | not started | |
+| 7 The demo | built, not seen | `Examples/ZedIDE`, tested through its model (`WorkspaceTests`, `LanguageServiceTests`). It starts and runs; nobody has looked at its window. |
 
 ## How to run it
 
@@ -34,6 +36,9 @@ cd ..
 NUCLEANT_LOCAL_DEV=1 swiftly run swift test
 cd Examples/ZedFrameCheck
 NUCLEANT_LOCAL_DEV=1 swiftly run swift build && .build/debug/ZedFrameCheck
+cd ../ZedIDE
+NUCLEANT_LOCAL_DEV=1 swiftly run swift test
+NUCLEANT_LOCAL_DEV=1 swiftly run swift run ZedIDE [folder]
 ```
 
 - `cargo test --test host` owns the main thread (no test harness): it
@@ -111,6 +116,24 @@ NUCLEANT_LOCAL_DEV=1 swiftly run swift build && .build/debug/ZedFrameCheck
   then. 6.2 only had late answers dropped.
 - **Not built of 6.3:** a completion's kind is there, a code action's kind
   is not (nothing would show it).
+- **A model hears of its documents from the first one it opens** (found
+  writing 7.3). `openDocument` was on `ZedEditing` and did not attach the
+  model, so a model that opened a document in its `init` heard nothing
+  until a view showed it. It is on `ZedEditorModel` now and attaches.
+- **The demo's files are classes** (7.3 had small structs). A
+  `ProjectFile` holds its `ZedDocument`, what was last saved and its
+  problems, and changes over time: an `@Observable` class, so a tab's dot
+  redraws for its own file only.
+- **The sample project is Python, Rust and Markdown** (7.2 had Swift).
+  See "What was found": Zed has no Swift grammar built in.
+- **The demo's language code is a target of its own**, `ZedIDECore`
+  (depends on NucleantZed and ZedApi, not on NucleantUI's views), so it is
+  tested as text in, answers out. The app's model is tested with a real
+  editor behind it and no window.
+- **Close Tab is shift-command-W** (7.2 named no key): command-W is the
+  window's, in NucleantUI's default menu.
+- **The strip of problems can be hidden** (command-J), which 7.2 did not
+  ask for.
 
 ## Decisions
 
@@ -215,6 +238,11 @@ counts them. The licence is not a choice, only something to know.
   context menu goes away when it loses focus. A view that shows the
   editor makes its window active when it gets the keys; a test that wants
   the menu says `.focusChanged(true)` first, as the view would.
+- **The languages Zed has built in** (its `grammars` crate): Python, Rust,
+  Markdown, JSON, JSONC, JavaScript, TypeScript, TSX, Go, C, C++, CSS,
+  YAML, shell, diff, regex, git commit and a few more. Swift is not among
+  them: it is an extension in Zed, and extensions are not loaded here. A
+  `.swift` file opens as plain text.
 - **Undoing an edit made straight on the buffer logs "No selection history
   for undone transaction".** Edits from the host go through the editor
   (`Editor::transact`), which keeps the caret's place with them.
@@ -259,3 +287,19 @@ Each is the same pattern as a hover: a kind of request, a JSON answer.
 - **The menu of code actions when the text is scrolled sideways.** Its
   place is worked out from the caret's column, without the scroll.
 - **Nobody has typed into it by hand yet**, in a window, with a keyboard.
+- **The demo's window** (7.5: "each of 7.4's five is seen once"). The
+  five are each tested through the model or the language code, and each
+  was looked at as a picture of the editor alone in phase 6. The whole
+  window (sidebar, tabs, strip, status bar), its menu commands and their
+  keys were not seen: a window cannot be captured from this shell, and no
+  events are sent to one. The app was started on a folder, ran for eight
+  seconds and logged nothing but MoltenVK starting.
+- **The sample project in Application Support** was not written by a run
+  of the app: the run above was given a folder. `SampleProject.write` is
+  tested into a temporary folder.
+- **The demo against NucleantUI from GitHub.** Everything was built with
+  `NUCLEANT_LOCAL_DEV=1`. NucleantUI 0.3.17, the newest release, has the
+  texture API this uses.
+- **A release.** Nothing builds the library for anyone else yet: the
+  package reads `Dependencies/NucleantZedCore.xcframework`, which the
+  build script makes and git ignores. It is not in the plan.

@@ -223,8 +223,9 @@ struct ZedEditorTests {
     @Test func setTextIsHeardOnce() async {
         let model = CountingModel()
         let document = ZedDocument(name: "a.txt", text: "before")
+        // A model hears of its documents from the first one it opens: no
+        // view has shown this editor.
         model.openDocument(document)
-        model.base.attach(to: model)
         await settle()
         model.changes.removeAll()
 
@@ -239,7 +240,6 @@ struct ZedEditorTests {
 
     @Test func theNameDecidesTheLanguage() async {
         let model = CountingModel()
-        model.base.attach(to: model)
         let rust = ZedDocument(name: "a.rs", text: "fn main() {}\n")
         let python = ZedDocument(name: "a.py", text: "print(1)\n")
         let plain = ZedDocument(name: "a.unknown-extension", text: "text\n")

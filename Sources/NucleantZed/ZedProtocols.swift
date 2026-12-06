@@ -21,12 +21,6 @@ public protocol ZedEditing: AnyObject {
 
 public extension ZedEditing {
 
-    /// Opens `document` in the editor. The first one opened is shown. A
-    /// document some editor already has open is left alone.
-    func openDocument(_ document: ZedDocument) {
-        base.open(document)
-    }
-
     /// Closes `document`: its undo history and scroll position go, its text
     /// stays in the `ZedDocument`.
     func closeDocument(_ document: ZedDocument) {
@@ -91,6 +85,17 @@ public protocol ZedEditorModel: ZedEditing, ZedDocumentHandler,
     TextureSource where Node == NucleantRenderNode {}
 
 public extension ZedEditorModel {
+
+    /// Opens `document` in the editor. The first one opened is shown. A
+    /// document some editor already has open is left alone.
+    ///
+    /// From here on the model's handlers hear of the editor's documents,
+    /// whether or not a view shows the editor yet.
+    func openDocument(_ document: ZedDocument) {
+        base.attach(to: self)
+        base.open(document)
+    }
+
     func textureDidChange(_ texture: ViewTexture<NucleantRenderNode>) {
         base.attach(to: self)
         base.textureDidChange(texture)
