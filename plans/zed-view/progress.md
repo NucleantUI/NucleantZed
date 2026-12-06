@@ -76,15 +76,38 @@ After the plan, asked for by the user. As NucleantVLC's and NucleantSkia's:
   package that depends on the release.
 - Built with Rust 1.99.1, without debugging information
   (`CARGO_PROFILE_RELEASE_DEBUG=false`, and `strip -S`).
+- Third-party notices (`scripts/third_party_notices.py`, job `notices`):
+  written the way Zed writes its own `licenses.md`, with cargo-about (the
+  version Zed's `script/generate-licenses` names), Zed's list of accepted
+  licences, its clarifications and its template, read out of the pinned
+  checkout. In front: Zed's theme and icon licences, and the fonts'. The
+  file goes into the xcframework beside `Info.plist`
+  (`build_zed.py --package … --notices …`) and is attached to the release,
+  taken out of the archive so both are one file. What differs from Zed's:
+  - Zed's crates are listed (`private.ignore` off), so
+    `GPL-3.0-or-later` is accepted. `GPL-3.0-only` too: `grammars` and
+    `language_core` name no licence, and cargo-about reads Zed's
+    `LICENSE-GPL` beside them as that.
+  - Only the crates of the two Apple targets.
+  - The library's own crate is taken out of the list and its licence's
+    count.
+  - A crate with no repository that is not from crates.io links to the
+    pinned Zed's folder or its git repository. The template would link
+    `editor` to crates.io, where that name is somebody else's.
+  As of v1.30.2: 775 crates, 163 licence texts, about 940 KB.
 
 Tried here: the packaging from a library already built, the tests against
 the zipped archive in `Artifacts/`, the release commit's edit of the
 manifest and its check, the fingerprint and `deps.json`, the notes, and the
-consumer package (by path, against NucleantUI 0.3.18 from GitHub). Not
+consumer package (by path, against NucleantUI 0.3.18 from GitHub). The
+notices too: written here (cargo-about built into a scratch folder, not
+installed), also from no lock file as CI starts, packaged into the
+framework, and the package built and tested against that framework. Not
 tried, since a workflow runs only once it is on master: the workflows
 themselves; a release build of the Rust side at all (no disk for it
 here); a build for arm64; how long and how much disk the build takes on
-GitHub's machines; whether GPUI draws on their GPU, which the tests need.
+GitHub's machines; whether GPUI draws on their GPU, which the tests need;
+the notices job on Linux (written here on macOS).
 
 **Before the first release:** NucleantUI has to be released with its PR 88
 (merged after 0.3.18). `ZedLanguageTests` calls

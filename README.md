@@ -21,7 +21,7 @@ It is the editor and not the whole of Zed: no project panel, no language servers
 
 macOS only for now.
 
-> **The licence.** The Swift and Rust source in this repo is MIT. The library built from it is not: it contains Zed's `editor`, `language`, `theme`, `settings` and the crates under them, which are GPL-3.0-or-later (GPUI alone is Apache-2.0). An app that ships NucleantZed ships that code and is bound by the GPL's terms.
+> **The licence.** The Swift and Rust source in this repo is MIT. The library built from it is not: it contains Zed's `editor`, `language`, `theme`, `settings` and the crates under them, which are GPL-3.0-or-later (GPUI alone is Apache-2.0). An app that ships NucleantZed ships that code and is bound by the GPL's terms. A release's library has the licence of every crate in it, and of Zed's themes, icons and fonts, in `THIRD-PARTY-NOTICES.md`: inside the framework, and attached to the release.
 
 ## Documents
 
@@ -143,7 +143,7 @@ With no folder it opens a sample project it writes to `~/Library/Application Sup
 ## Not done yet
 
 - **The right button needs a NucleantUI that passes it on.** Zed's own menu comes up where the right button is pressed (cut, copy, paste, Show Code Actions, which asks the app's provider; its entries for a language server do nothing). The view hears of that button through `TextureSource.textureSecondaryDown(at:)`; with a NucleantUI that does not have it yet, a right click in the view does nothing.
-- **A release.** There is none yet. The `release` workflow builds the library for both of a Mac's architectures, publishes it as `NucleantZedCore.xcframework.zip` and points the package at it; until its first run the package reads the library from `Dependencies/`.
+- **A release.** There is none yet. The `release` workflow builds the library for both of a Mac's architectures, publishes it as `NucleantZedCore.xcframework.zip` with its third-party notices and points the package at it; until its first run the package reads the library from `Dependencies/`.
 - **Other platforms.** macOS only. GPUI runs on Linux and Windows; the host for them is not written.
 - **Swift files.** Zed has grammars built in for Python, Rust, Markdown, JSON, JavaScript, TypeScript, Go, C, C++, CSS, YAML, shell and a few more. Swift is an extension in Zed, and extensions are not loaded, so a `.swift` file opens as plain text.
 - **Input methods.** Text composed by an input method (accents by dead keys, CJK) is not passed through; only finished characters are.

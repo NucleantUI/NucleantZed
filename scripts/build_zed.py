@@ -18,10 +18,14 @@ architecture can be built on a machine of its own
                                            the static library alone, for one
                                            target, copied to arm64.a without
                                            its debugging symbols
-    uv run scripts/build_zed.py --package arm64.a x86_64.a
+    uv run scripts/build_zed.py --package arm64.a x86_64.a --notices NOTICES.md
                                            the xcframework from libraries
                                            built so: joined into one that has
-                                           every architecture
+                                           every architecture. With the
+                                           third-party notices
+                                           (scripts/third_party_notices.py)
+                                           in it, so they go where the
+                                           library goes
 """
 
 import argparse
@@ -36,6 +40,7 @@ RUST = ROOT / "Rust"
 ZED = ROOT / "Dependencies" / "zed"
 XCFRAMEWORK = ROOT / "Dependencies" / "NucleantZedCore.xcframework"
 LIBRARY = "libnucleant_zed.a"
+NOTICES = "THIRD-PARTY-NOTICES.md"
 
 MODULE_MAP = """module NucleantZedCore {
     header "nzed.h"
@@ -75,7 +80,7 @@ def build(debug: bool, target: str | None) -> Path | None:
     return library
 
 
-def package(libraries: list[Path]) -> None:
+def package(libraries: list[Path], notices: Path | None = None) -> None:
     """Makes the xcframework from one library for each architecture."""
     if XCFRAMEWORK.exists():
         shutil.rmtree(XCFRAMEWORK)
@@ -108,6 +113,10 @@ def package(libraries: list[Path]) -> None:
             ],
             check=True,
         )
+    if notices:
+        # Beside Info.plist: nothing that links the framework reads it, and
+        # whoever has the library has the licences of what is in it.
+        shutil.copyfile(notices, XCFRAMEWORK / NOTICES)
 
 
 def main() -> int:
@@ -128,14 +137,23 @@ def main() -> int:
         metavar="LIBRARY",
         help="make the xcframework from these libraries, and build nothing",
     )
+    parser.add_argument(
+        "--notices",
+        type=Path,
+        help="with --package: the third-party notices, put in the xcframework",
+    )
     arguments = parser.parse_args()
 
+    if arguments.notices and not arguments.package:
+        print("--notices goes with --package", file=sys.stderr)
+        return 1
+
     if arguments.package:
-        missing = [str(path) for path in arguments.package if not path.exists()]
+        missing = [str(path) for path in [*arguments.package, arguments.notices] if path and not path.exists()]
         if missing:
-            print(f"no such library: {', '.join(missing)}", file=sys.stderr)
+            print(f"no such file: {', '.join(missing)}", file=sys.stderr)
             return 1
-        package(arguments.package)
+        package(arguments.package, arguments.notices)
         print(f"{XCFRAMEWORK.relative_to(ROOT)}: from {len(arguments.package)} libraries")
         return 0
 

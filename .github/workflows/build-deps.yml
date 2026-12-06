@@ -5,8 +5,9 @@
 #   plan     takes the last release's archive instead, the very same bytes,
 #            when nothing it is made from has changed since
 #            (scripts/reuse_release_libraries.py): Rust/, the Zed
-#            scripts/fetch_zed.py pins, scripts/build_zed.py and the Rust
-#            below. Its checksum in Package.swift then stays the same too.
+#            scripts/fetch_zed.py pins, scripts/build_zed.py,
+#            scripts/third_party_notices.py and the Rust below. Its checksum
+#            in Package.swift then stays the same too.
 #            Each release records the fingerprint in its deps.json for the
 #            next. `rebuild` builds regardless. Bump DEPS_REVISION after
 #            changing how a job below builds, which the fingerprint can't see.
@@ -14,16 +15,23 @@
 #            machine each: a release build of Zed's crates takes long, and
 #            two of them do not fit one machine's disk. Skipped when the
 #            archive was reused.
-#   apple    joins the two into one library, makes the xcframework
-#            (scripts/build_zed.py --package) and zips it, or takes the
-#            reused one. Then the package builds and its tests run against
-#            the archive itself, as a consumer gets it, with NucleantUI from
-#            GitHub.
+#   notices  the third-party notices (scripts/third_party_notices.py): the
+#            licence of every crate in the library, and of Zed's themes,
+#            icons and fonts embedded in it. It fails on a crate whose
+#            licence is not on the list, long before the libraries are
+#            built. Skipped when the archive was reused: its notices are in
+#            it.
+#   apple    joins the two into one library, makes the xcframework with the
+#            notices in it (scripts/build_zed.py --package) and zips it, or
+#            takes the reused one. Then the package builds and its tests run
+#            against the archive itself, as a consumer gets it, with
+#            NucleantUI from GitHub.
 #
 # Only macOS so far: the Rust host for the other platforms is not written.
-# The archive is this run's artifact ("zed-apple"). Run it by hand to check
-# that it still builds; release.yml runs it for each release and attaches
-# the archive to it.
+# The archive is this run's artifact ("zed-apple"), with the notices beside
+# it, the same file that is in the archive. Run it by hand to check that it
+# still builds; release.yml runs it for each release and attaches both to
+# it.
 
 name: build-deps
 
@@ -112,10 +120,42 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  notices:
+    needs: plan
+    if: needs.plan.outputs.reused != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.0
+      - name: Rust ${{ env.RUST_VERSION }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+      - name: The pinned Zed
+        run: uv run scripts/fetch_zed.py
+      # The version Zed's own licences are written with.
+      - name: cargo-about
+        run: cargo install "cargo-about@$(uv run scripts/third_party_notices.py --cargo-about-version)" --locked
+      - name: Write them
+        run: |
+          uv run scripts/third_party_notices.py --output notices/THIRD-PARTY-NOTICES.md
+          grep -c '^#### ' notices/THIRD-PARTY-NOTICES.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zed-notices
+          path: notices/THIRD-PARTY-NOTICES.md
+          if-no-files-found: error
+          retention-days: 3
+
   apple:
-    needs: [plan, library]
-    # When the libraries were built, and when they did not have to be.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.library.result == 'success' || needs.library.result == 'skipped') }}
+    needs: [plan, library, notices]
+    # When the libraries and the notices were made, and when they did not
+    # have to be.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success'
+      && (needs.library.result == 'success' || needs.library.result == 'skipped')
+      && (needs.notices.result == 'success' || needs.notices.result == 'skipped') }}
     runs-on: macos-15
     timeout-minutes: 90
     env:
@@ -138,15 +178,29 @@ jobs:
           pattern: zed-library-*
           path: libraries
           merge-multiple: true
+      - name: The notices
+        if: needs.plan.outputs.reused != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: zed-notices
+          path: notices
       - name: NucleantZedCore.xcframework
         if: needs.plan.outputs.reused != 'true'
         run: |
-          uv run scripts/build_zed.py --package libraries/aarch64-apple-darwin.a libraries/x86_64-apple-darwin.a
+          uv run scripts/build_zed.py \
+            --package libraries/aarch64-apple-darwin.a libraries/x86_64-apple-darwin.a \
+            --notices notices/THIRD-PARTY-NOTICES.md
           lipo -info Dependencies/NucleantZedCore.xcframework/*/libnucleant_zed.a
           mkdir -p dist
           ditto -c -k --keepParent Dependencies/NucleantZedCore.xcframework dist/NucleantZedCore.xcframework.zip
-      - name: The archive
-        run: ls -l dist
+      # Out of the archive, built now or reused: what the release shows
+      # beside it is the file that is in it.
+      - name: The archive and its notices
+        run: |
+          unzip -p dist/NucleantZedCore.xcframework.zip \
+            NucleantZedCore.xcframework/THIRD-PARTY-NOTICES.md > dist/THIRD-PARTY-NOTICES.md
+          [ -s dist/THIRD-PARTY-NOTICES.md ] || { echo "::error::the archive has no third-party notices"; exit 1; }
+          ls -l dist
       - name: Fingerprint
         run: uv run scripts/reuse_release_libraries.py record apple --output dist
       - uses: actions/upload-artifact@v7
@@ -154,6 +208,7 @@ jobs:
           name: zed-apple
           path: |
             dist/*.zip
+            dist/THIRD-PARTY-NOTICES.md
             dist/fingerprint-*.txt
           if-no-files-found: error
       - name: Install Swift ${{ env.SWIFT_VERSION }}

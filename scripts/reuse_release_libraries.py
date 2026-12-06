@@ -5,7 +5,8 @@
 from has changed since, instead of building it again.
 
 A platform's archive is the Rust side (Rust/), built against the Zed that
-scripts/fetch_zed.py pins, by scripts/build_zed.py. So it only changes when
+scripts/fetch_zed.py pins, by scripts/build_zed.py, with the third-party
+notices scripts/third_party_notices.py writes in it. So it only changes when
 one of those changes. Each release records a fingerprint of them per
 platform in its `deps.json` asset. The next build of a platform whose
 fingerprint is unchanged downloads that release's archive instead, the very
@@ -48,7 +49,12 @@ ROOT = Path(__file__).resolve().parent.parent
 # release.yml publishes).
 PLATFORMS: dict[str, dict] = {
     "apple": {
-        "sources": ["Rust", "scripts/fetch_zed.py", "scripts/build_zed.py"],
+        "sources": [
+            "Rust",
+            "scripts/fetch_zed.py",
+            "scripts/build_zed.py",
+            "scripts/third_party_notices.py",
+        ],
         "excluded": ["Rust/tests/"],
         "archives": ["NucleantZedCore.xcframework.zip"],
     },

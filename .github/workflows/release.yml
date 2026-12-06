@@ -12,8 +12,9 @@
 #                compute-checksum`, which a url binary target must carry).
 #                NucleantZedCore then becomes a binary target that SwiftPM
 #                downloads. Then it tags the commit with the version,
-#                publishes the GitHub release with the archive and deps.json
-#                (the fingerprint the next release compares against), and
+#                publishes the GitHub release with the archive, the
+#                third-party notices that are in it and deps.json (the
+#                fingerprint the next release compares against), and
 #                pushes the commit to master, last, so master never names an
 #                archive that isn't up yet. Master and the tag then build
 #                from the same archive. A version already released is
@@ -95,6 +96,7 @@ jobs:
         run: |
           ls -l dist
           [ -f dist/NucleantZedCore.xcframework.zip ] || { echo "::error::no NucleantZedCore.xcframework.zip"; exit 1; }
+          [ -s dist/THIRD-PARTY-NOTICES.md ] || { echo "::error::no THIRD-PARTY-NOTICES.md"; exit 1; }
       # The fingerprint, from the job that made (or reused) the archive: the
       # next release reuses it if it still matches.
       - name: deps.json
@@ -162,7 +164,8 @@ jobs:
           EOF
           rm manifest.json
       # What the library is, and what it is made from: it holds Zed's crates,
-      # which are GPL-3.0-or-later, so the release says where their source is.
+      # which are GPL-3.0-or-later, so the release says where their source is,
+      # and where the licences of everything in it are.
       - name: Notes
         run: |
           read -r zed_tag zed_commit < <(uv run scripts/fetch_zed.py --pin)
@@ -170,6 +173,8 @@ jobs:
           Zed's editor for macOS (arm64 and x86_64), as \`NucleantZedCore.xcframework\`; SwiftPM downloads it.
 
           The library holds GPUI and the crates of Zed's editor, built from Zed $zed_tag. Zed's crates above GPUI are licensed GPL-3.0-or-later, so the library is too, and so is an app that ships it. Its source is this repository at this tag (\`Rust/\`) and [Zed at $zed_tag](https://github.com/zed-industries/zed/tree/$zed_commit).
+
+          The licences of every crate in the library, and of Zed's themes, icons and fonts embedded in it, are in \`THIRD-PARTY-NOTICES.md\`: attached here, and in the framework beside its \`Info.plist\`.
           EOF
           cat notes.md
       - name: Tag and publish
@@ -187,7 +192,8 @@ jobs:
           git push --force origin "refs/tags/$TAG"
           # A draft until the archive is up, so nobody resolves a release
           # that is missing it.
-          gh release create "$TAG" dist/*.zip dist/deps.json --verify-tag --draft --title "$TAG" \
+          gh release create "$TAG" dist/*.zip dist/THIRD-PARTY-NOTICES.md dist/deps.json \
+            --verify-tag --draft --title "$TAG" \
             --notes-file notes.md
           gh release edit "$TAG" --draft=false
           # Master builds from this release from now on. Refused if master
