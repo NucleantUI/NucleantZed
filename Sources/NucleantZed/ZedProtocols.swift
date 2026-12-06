@@ -111,4 +111,17 @@ public extension ZedEditorModel {
         base.attach(to: self)
         base.handle(event)
     }
+
+    /// The secondary button is the editor's: Zed's own menu comes up where
+    /// it is pressed. A model that would have a `.contextMenu` around the
+    /// view open in its place returns `false` from its own.
+    func textureSecondaryDown(at point: Point) -> Bool {
+        base.attach(to: self)
+        base.secondaryDown(at: point)
+        return true
+    }
+
+    func textureSecondaryUp(at point: Point) {
+        base.secondaryUp(at: point)
+    }
 }

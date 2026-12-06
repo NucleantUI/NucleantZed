@@ -300,12 +300,13 @@ struct ZedLanguageTests {
         let (editor, document) = await pythonEditor("alpha beta gamma\nsecond line\n")
         let provider = NotingProvider()
         editor.setCodeActionProvider(provider)
-        editor.textureInput(.focusChanged(true))
         await settle(100)
 
-        // The press puts the caret where it is made.
+        // The press is the editor's, as its view asks it, and puts the
+        // caret where it is made. Nothing gave the view the keys first.
         let place = Point(x: 150, y: 8)
-        editor.base.secondaryPress(at: place)
+        #expect(editor.textureSecondaryDown(at: place))
+        editor.textureSecondaryUp(at: place)
         #expect(await eventually { document.cursor.column > 1 })
         #expect(document.cursor.line == 1)
         let pressed = document.cursor
@@ -317,6 +318,35 @@ struct ZedLanguageTests {
             press(downKey, nil, in: editor)
         }
         press(returnKey, "\r", in: editor)
+        #expect(await eventually { !provider.actionsAsked.isEmpty })
+        #expect(provider.actionsAsked.first?.range == ZedRange(at: pressed))
+    }
+
+    @Test func aRightClickInTheViewIsTheEditors() async {
+        let (editor, document) = await pythonEditor("alpha beta gamma\nsecond line\n")
+        let provider = NotingProvider()
+        editor.setCodeActionProvider(provider)
+        // The view in a host with no window, as NucleantUI's own tests
+        // host a view: 400 by 300, the editor filling it.
+        let host = ViewHost(root: ZedEditorView(editor).frame(width: 400, height: 300))
+        host.setSize(Size(width: 400, height: 300))
+        _ = host.update()
+        await settle(100)
+
+        // The host's right click goes to the editor, which takes it: the
+        // caret is where it was made.
+        host.secondaryClick(at: Point(x: 150, y: 8))
+        host.secondaryRelease(at: Point(x: 150, y: 8))
+        #expect(await eventually { document.cursor.column > 1 })
+        let pressed = document.cursor
+
+        // The view has the keys now, so the host's keys reach Zed's menu:
+        // nine down from its first entry is Show Code Actions.
+        await settle(300)
+        for _ in 0..<9 {
+            host.keyDown(keyCode: downKey, characters: nil)
+        }
+        host.keyDown(keyCode: returnKey, characters: "\r")
         #expect(await eventually { !provider.actionsAsked.isEmpty })
         #expect(provider.actionsAsked.first?.range == ZedRange(at: pressed))
     }

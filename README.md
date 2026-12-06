@@ -142,7 +142,7 @@ With no folder it opens a sample project it writes to `~/Library/Application Sup
 
 ## Not done yet
 
-- **The right button.** Zed's own menu comes up for a right press sent to the editor (cut, copy, paste, Show Code Actions, which asks the app's provider; its entries for a language server do nothing). But NucleantUI's `TextureView` passes its source the primary button only, so a right click in the view does not reach the editor yet.
+- **The right button needs the next NucleantUI.** Zed's own menu comes up where the right button is pressed (cut, copy, paste, Show Code Actions, which asks the app's provider; its entries for a language server do nothing). A `TextureView` passes that button to its source from the release after NucleantUI 0.3.17 on; with an older one a right click in the view does nothing.
 - **A release.** The library is not published as a release asset yet: the package reads it from `Dependencies/`, where the build script puts it.
 - **Other platforms.** macOS only. GPUI runs on Linux and Windows; the host for them is not written.
 - **Swift files.** Zed has grammars built in for Python, Rust, Markdown, JSON, JavaScript, TypeScript, Go, C, C++, CSS, YAML, shell and a few more. Swift is an extension in Zed, and extensions are not loaded, so a `.swift` file opens as plain text.

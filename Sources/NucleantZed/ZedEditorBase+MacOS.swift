@@ -445,16 +445,25 @@ public final class ZedEditorBase {
     private var clickCount = 1
     private var lastClick: (time: TimeInterval, point: Point)?
 
-    /// The secondary button, pressed and let go at `point`, in the view's
-    /// own points: Zed's own menu for that place comes up, with the caret
-    /// there unless the press was in the selection.
-    func secondaryPress(at point: Point) {
+    /// The secondary button went down at `point`, in the view's own
+    /// points: Zed's own menu for that place comes up, with the caret there
+    /// unless the press was in the selection.
+    func secondaryDown(at point: Point) {
         guard let handle else { return }
         pointer = point
-        let button = Int32(NZED_BUTTON_SECONDARY)
+        // The view is given the keys for a press its source takes, once
+        // the source has said so. Zed's menu needs its window to have them
+        // from the start: it goes away when it finds itself without.
+        nzed_window_set_active(handle, 1)
         nzed_window_mouse_move(handle, point.x, point.y, ZedKeyMap.heldNow, 0)
-        nzed_window_mouse_down(handle, point.x, point.y, ZedKeyMap.heldNow, 1, button)
-        nzed_window_mouse_up(handle, point.x, point.y, ZedKeyMap.heldNow, 1, button)
+        nzed_window_mouse_down(handle, point.x, point.y, ZedKeyMap.heldNow, 1, Int32(NZED_BUTTON_SECONDARY))
+    }
+
+    /// The secondary button went up.
+    func secondaryUp(at point: Point) {
+        guard let handle else { return }
+        pointer = point
+        nzed_window_mouse_up(handle, point.x, point.y, ZedKeyMap.heldNow, 1, Int32(NZED_BUTTON_SECONDARY))
     }
 
     func handle(_ event: TextureInputEvent) {

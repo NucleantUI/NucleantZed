@@ -13,9 +13,10 @@ snippets, diagnostics, hovers and code actions to it. The demo,
 repo has its README. What is left is under "Not checked": a person at the
 keyboard.
 
-After the plan: **Zed's own menu for the secondary button.** The Rust side
-and the Swift base take a right press and Zed shows its menu; the view does
-not get one to pass on yet. See "Found at the edge", NucleantUI.
+After the plan: **Zed's own menu for the secondary button.** A right click
+in the view brings up Zed's menu. It needs NucleantUI's branch
+`texture-secondary-button` (its PR 88), which lets a texture source take
+that button; with NucleantUI 0.3.17 the click does not reach the editor.
 
 | Step | State | Notes |
 |---|---|---|
@@ -147,8 +148,10 @@ NUCLEANT_LOCAL_DEV=1 swiftly run swift run ZedIDE [folder]
   host's provider, and the ones a language server would answer (Go to
   Definition, Rename Symbol, Format Buffer and the like) do nothing.
 - **A press says which button** (`nzed_window_mouse_down` and `_up`,
-  `NZED_BUTTON_*`). `ZedEditorBase.secondaryPress(at:)` sends the right
-  one.
+  `NZED_BUTTON_*`). `ZedEditorBase.secondaryDown(at:)` and
+  `secondaryUp(at:)` send the right one, and the first makes the window
+  active before it does: the view is given the keys only after its source
+  has taken the press, and Zed's menu goes away in a window without them.
 - **Zed's usage reports and its agent are off** in the settings under the
   host's (`telemetry`, `disable_ai`). With a project there is a client, and
   its telemetry would try to send; there is also no HTTP client for it to
@@ -277,20 +280,18 @@ counts them. The licence is not a choice, only something to know.
 What Zed or another Nucleant repo lacks for this, written down and not
 changed from here.
 
-- **NucleantUI: a `TextureView` passes its source the primary button
-  only.** `TextureInputEvent` has `pointerDown`, `pointerDragged` and
-  `pointerUp` and nothing for the secondary button. A right press in a
-  window goes to `ViewHost.secondaryClick(at:)`, which looks for a view
-  with `.contextMenu` and for nothing else, so it never reaches the
-  editor. The two public ways round it do not fit: `.contextMenu` opens a
-  menu of NucleantUI's, and a `WindowInputDelegate` is offered a press
-  only where no view takes presses (a `TextureView` does) and is one for
-  the whole window. Until a `TextureView` passes the secondary button on,
-  a right click in a `ZedEditorView` does nothing. Everything from
-  `ZedEditorBase.secondaryPress(at:)` down is there and tested
-  (`the_secondary_button_opens_zeds_menu`,
-  `theSecondaryButtonBringsUpZedsMenu`).
-
+- **NucleantUI: a `TextureView` passed its source the primary button
+  only.** A right press in a window went to
+  `ViewHost.secondaryClick(at:)`, which looked for a view with
+  `.contextMenu` and for nothing else, so it never reached the editor.
+  Asked for by the user and added on NucleantUI's own branch
+  (`texture-secondary-button`, PR 88): `TextureSource` has
+  `textureSecondaryDown(at:) -> Bool` and `textureSecondaryUp(at:)`, both
+  with defaults. `ZedEditorModel` answers `true` and sends the press on;
+  a model that wants a `.contextMenu` around the view instead answers
+  `false` from its own. Tested from the host's right click to the
+  provider being asked (`aRightClickInTheViewIsTheEditors`), which fails
+  against a NucleantUI without the change.
 - **Zed `v1.30.2`: an editor with no project cannot be given code
   actions, and could not apply one.** The plan read
   `add_code_action_provider` at `v1.31.0`; at the pinned release the
