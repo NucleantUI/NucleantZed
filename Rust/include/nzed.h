@@ -123,9 +123,11 @@ nzed_window *nzed_window_create(double width, double height, double scale,
 void nzed_window_set_size(nzed_window *window, double width, double height,
                           double scale);
 
-// Whether anything shows the window. Nothing is drawn, and no frame is asked
-// for, while nothing does. Showing it again asks for a frame, whether or not
-// anything changed meanwhile.
+// Whether anything shows the window. While nothing does it is still laid out
+// when it changes (`frame_wanted` still comes, and `nzed_window_frame` is
+// still to be called), so that keys and the pointer find what is in it; but
+// no pixel is drawn and `frame` is not called. Showing it again asks for a
+// frame, whether or not anything changed meanwhile.
 void nzed_window_set_shown(nzed_window *window, int shown);
 
 // Whether the window has the keys: its caret blinks and its selection is

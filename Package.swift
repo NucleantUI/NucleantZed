@@ -32,6 +32,7 @@ let package = Package(
     ],
     products: [
         .library(name: "NucleantZed", targets: ["NucleantZed"]),
+        .library(name: "ZedApi", targets: ["ZedApi"]),
     ],
     dependencies: getDependencies(),
     targets: [
@@ -42,10 +43,16 @@ let package = Package(
             name: "NucleantZedCore",
             path: "Dependencies/NucleantZedCore.xcframework"
         ),
+        // The types an app's language code speaks: positions, completions,
+        // diagnostics. No NucleantUI in it.
+        .target(
+            name: "ZedApi"
+        ),
         .target(
             name: "NucleantZed",
             dependencies: [
                 "NucleantZedCore",
+                "ZedApi",
                 .product(name: "NucleantUI", package: "NucleantUI"),
             ],
             // What the static library needs of the system.
@@ -69,6 +76,7 @@ let package = Package(
             dependencies: [
                 "NucleantZed",
                 "NucleantZedCore",
+                "ZedApi",
                 .product(name: "NucleantUI", package: "NucleantUI"),
             ]
         ),

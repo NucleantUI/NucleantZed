@@ -79,7 +79,8 @@ pub(crate) struct WindowState {
     size: Cell<Size<Pixels>>,
     scale: Cell<f32>,
     appearance: Cell<WindowAppearance>,
-    /// Whether a view shows the window. Nothing is drawn while none does.
+    /// Whether a view shows the window. While none does GPUI still lays the window out when
+    /// it changes, so keys and the pointer find what is in it, but no pixel is drawn.
     shown: Cell<bool>,
     /// Whether the window has the keys.
     active: Cell<bool>,
@@ -167,7 +168,7 @@ impl WindowState {
 
     /// Tells the host a frame is wanted, once until the next frame is drawn.
     pub(crate) fn want_frame(&self) {
-        if !self.shown.get() || self.frame_wanted.replace(true) {
+        if self.frame_wanted.replace(true) {
             return;
         }
         if let Some(host) = self.host.get()
@@ -177,13 +178,12 @@ impl WindowState {
         }
     }
 
-    /// Lets GPUI draw a frame, if it has one. The host's `frame` callback runs inside this.
+    /// Lets GPUI draw a frame, if it has one. The host's `frame` callback runs inside this,
+    /// when the window is shown.
     pub(crate) fn frame(&self) {
         self.frame_wanted.set(false);
-        if !self.shown.get() {
-            return;
-        }
-        let force = self.force_next_frame.replace(false);
+        // A frame nobody sees is not forced: the one after the window is shown is.
+        let force = self.shown.get() && self.force_next_frame.replace(false);
         self.request_frame.with(|callback| {
             callback(RequestFrameOptions {
                 require_presentation: force,

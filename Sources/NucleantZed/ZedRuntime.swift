@@ -47,6 +47,24 @@ public final class ZedRuntime {
         }
     }
 
+    /// Zed's settings, for every editor. Setting them starts the runtime.
+    /// Settings that do not parse (`ZedSettings.json` is not a JSON object,
+    /// or holds what Zed does not take) leave the last ones in place, and
+    /// this as it was.
+    public static var settings = ZedSettings() {
+        didSet {
+            guard settings != oldValue else { return }
+            guard start(), let json = settings.encoded,
+                  json.withCString({ nzed_runtime_set_settings($0) }) != 0
+            else {
+                let rejected = settings
+                settings = oldValue
+                print("NucleantZed: these settings were not taken: \(rejected)")
+                return
+            }
+        }
+    }
+
     /// The version of Zed the editor comes from, such as "1.30.2".
     public static var zedVersion: String {
         String(cString: nzed_zed_version())

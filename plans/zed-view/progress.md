@@ -6,18 +6,18 @@ nothing else. The plan is [README.md](README.md).
 
 ## Where it stands
 
-2026-12-06: phases 0, 1 and 2 are done. GPUI runs inside a NucleantUI
-app, and a `ZedEditorView` shows its frames. What it shows is still a test
-pattern: the editor is phase 3.
+2026-12-06: phases 0 to 5 are done. Zed's editor is in a `ZedEditorView`,
+typed into, with documents and a model. The language API (phase 6) and the
+demo (phase 7) are not started.
 
 | Step | State | Notes |
 |---|---|---|
 | 0 The package | done | The README (0.5's note on the licence) waits for phase 7. |
 | 1 GPUI in a texture | done | `Rust/tests/host.rs`. All three unknowns of 1.3 came out as hoped. |
-| 2 The view | done | `Examples/ZedFrameCheck` is 2.5's check. See "What changed from the plan". |
-| 3 The editor | not started | |
-| 4 Input | not started | |
-| 5 The model | not started | |
+| 2 The view | done | `Examples/ZedFrameCheck` is 2.5's check. |
+| 3 The editor | done | Tested in Rust: `an_editor_shows_text_in_its_language`. Looked at as pictures. |
+| 4 Input | done | Rust: `typing_and_keys_reach_the_buffer`, `the_pointer_selects_and_scrolls`. Swift: `ZedEditorTests`, `ZedKeyMapTests`. Not typed into by hand yet. |
+| 5 The model | done | `ZedEditorTests`. See "What changed from the plan". |
 | 6 The language API | not started | |
 | 7 The demo | not started | |
 
@@ -61,6 +61,26 @@ NUCLEANT_LOCAL_DEV=1 swiftly run swift build && .build/debug/ZedFrameCheck
 - **Frames are capped** (`ZedEditorOptions.frameRate`, 60 by default). A
   layer in no window does not wait for the screen, so a GPUI animation
   would draw as fast as the run loop turns.
+- **A window nobody shows is still laid out** (4, 5). GPUI finds what a
+  key or a press is for in the last frame it laid out. So a hidden window
+  still gets its turns (`frame_wanted`, `nzed_window_frame`), and only the
+  drawing is skipped. It is what lets a document be typed into, and the
+  Swift tests run, with no view.
+- **The documents came with phase 3, not 5.** The window's root view holds
+  them by id from the start; there never was a one-editor C API.
+- **Edit commands** go in as the keystroke they stand for, as planned;
+  **dark and light** are set by the view from its colour scheme
+  (`ZedEditorBase.isDark`), which 3.4 left to phase 5.
+- **Options** (5.5) are `ZedSettings`, on `ZedRuntime`, since Zed's
+  settings are for every editor at once. `ZedEditorOptions` keeps what is
+  one editor's (the frame rate). Read only is the document's.
+- **Not built of 5.1:** `reveal(line:column:)` is `ZedDocument.moveCursor`
+  and `select`, which scroll to the caret; focus changes are not reported.
+- **Typing with option held** is typed (4.3 said only shift): it is how a
+  keyboard reaches `{`, `[` or `@` on many layouts.
+- **Swift tests do not copy or paste.** They would go through the real
+  clipboard and leave the test's text on it. The Rust host test covers
+  both with a clipboard of its own.
 - **The test patterns are reachable from Swift** as `@_spi(Checks)`
   (`ZedWindowContent`, and the `ZedEditorBase` initializer that takes
   one), for the check app. They are not in the public API.
@@ -117,6 +137,24 @@ counts them. The licence is not a choice, only something to know.
   Rust has its standard library built for the system it was built on. It
   links and runs here. A library built to be shipped wants rustup's
   toolchain, whose standard library is built for old systems.
+- **Zed's assets are read from the checkout in a debug build** unless
+  `util`'s `debug-embed` feature is on (`fs_embed!`). It is on: a library
+  in someone else's app has no checkout.
+- **The default key map does not load whole.** It binds keys to actions of
+  every part of Zed, and the parts that are not linked have no such
+  actions. `load_asset_allow_partial_failure` keeps the bindings that do
+  load: the editor's.
+- **`editor::init` needs a release channel set** (`release_channel::init`),
+  as its tests do.
+- **The checks of 3.2:** `settings::init` needs no file. `languages::init`
+  takes a real file system and `NodeRuntime::unavailable()`, and starts no
+  language server (there is no project to start one). An `Editor` on a
+  buffer with no project works.
+- **Edits close in time are one undo** (Zed groups them, 300 ms). A test
+  that undoes one keystroke waits first.
+- **GPUI logs an error when a window's appearance is set just before it is
+  destroyed** ("handling appearance change ... window not found"). It
+  handles the change in a task, and the window is gone by then. Harmless.
 - **A frame is asked for by the window, not only by GPUI.** A new window,
   a new size and a window shown again each force the next frame
   (`force_render`), since the host's texture has nothing right in it then.
