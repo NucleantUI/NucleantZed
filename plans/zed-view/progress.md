@@ -13,6 +13,10 @@ snippets, diagnostics, hovers and code actions to it. The demo,
 repo has its README. What is left is under "Not checked": a person at the
 keyboard.
 
+After the plan: **Zed's own menu for the secondary button.** The Rust side
+and the Swift base take a right press and Zed shows its menu; the view does
+not get one to pass on yet. See "Found at the edge", NucleantUI.
+
 | Step | State | Notes |
 |---|---|---|
 | 0 The package | done | |
@@ -134,6 +138,21 @@ NUCLEANT_LOCAL_DEV=1 swiftly run swift run ZedIDE [folder]
   window's, in NucleantUI's default menu.
 - **The strip of problems can be hidden** (command-J), which 7.2 did not
   ask for.
+- **Every window has a Zed project** (after the plan; 3.2 had none). Zed's
+  editor shows its own menu for the secondary button only when it has a
+  project (`mouse_context_menu.rs`, `deploy_context_menu`). The project is
+  an empty one: no folder, no language server, a client that never signs
+  in. The menu is Zed's whole one, as Zed builds it. Of its entries, Cut,
+  Copy, Copy and Trim and Paste work as in Zed, Show Code Actions asks the
+  host's provider, and the ones a language server would answer (Go to
+  Definition, Rename Symbol, Format Buffer and the like) do nothing.
+- **A press says which button** (`nzed_window_mouse_down` and `_up`,
+  `NZED_BUTTON_*`). `ZedEditorBase.secondaryPress(at:)` sends the right
+  one.
+- **Zed's usage reports and its agent are off** in the settings under the
+  host's (`telemetry`, `disable_ai`). With a project there is a client, and
+  its telemetry would try to send; there is also no HTTP client for it to
+  send with (GPUI's own, which answers nothing).
 
 ## Decisions
 
@@ -243,6 +262,12 @@ counts them. The licence is not a choice, only something to know.
   YAML, shell, diff, regex, git commit and a few more. Swift is not among
   them: it is an extension in Zed, and extensions are not loaded here. A
   `.swift` file opens as plain text.
+- **A project can be made with nothing around it** (after the plan):
+  `Client::production`, a `UserStore`, `Project::init` and
+  `Project::local` with `init_worktree_trust` and `watch_global_configs`
+  off. The editors' buffers are not the project's (they are made as
+  before), and nothing so far minds. Every earlier test passes unchanged
+  with it.
 - **Undoing an edit made straight on the buffer logs "No selection history
   for undone transaction".** Edits from the host go through the editor
   (`Editor::transact`), which keeps the caret's place with them.
@@ -251,6 +276,20 @@ counts them. The licence is not a choice, only something to know.
 
 What Zed or another Nucleant repo lacks for this, written down and not
 changed from here.
+
+- **NucleantUI: a `TextureView` passes its source the primary button
+  only.** `TextureInputEvent` has `pointerDown`, `pointerDragged` and
+  `pointerUp` and nothing for the secondary button. A right press in a
+  window goes to `ViewHost.secondaryClick(at:)`, which looks for a view
+  with `.contextMenu` and for nothing else, so it never reaches the
+  editor. The two public ways round it do not fit: `.contextMenu` opens a
+  menu of NucleantUI's, and a `WindowInputDelegate` is offered a press
+  only where no view takes presses (a `TextureView` does) and is one for
+  the whole window. Until a `TextureView` passes the secondary button on,
+  a right click in a `ZedEditorView` does nothing. Everything from
+  `ZedEditorBase.secondaryPress(at:)` down is there and tested
+  (`the_secondary_button_opens_zeds_menu`,
+  `theSecondaryButtonBringsUpZedsMenu`).
 
 - **Zed `v1.30.2`: an editor with no project cannot be given code
   actions, and could not apply one.** The plan read

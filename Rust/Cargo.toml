@@ -20,6 +20,7 @@ languages = { path = "../Dependencies/zed/crates/languages", features = ["load-g
 multi_buffer = { path = "../Dependencies/zed/crates/multi_buffer" }
 text = { path = "../Dependencies/zed/crates/text" }
 project = { path = "../Dependencies/zed/crates/project" }
+client = { path = "../Dependencies/zed/crates/client" }
 lsp = { path = "../Dependencies/zed/crates/lsp" }
 collections = { path = "../Dependencies/zed/crates/collections" }
 clock = { path = "../Dependencies/zed/crates/clock" }

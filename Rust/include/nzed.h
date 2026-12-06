@@ -192,15 +192,23 @@ enum {
     NZED_MODIFIER_FUNCTION = 16,
 };
 
-// The pointer moved; `pressed` when the button is down (a drag).
+// A button of the pointer.
+enum {
+    NZED_BUTTON_PRIMARY = 0,
+    // The right one: the editor's menu, where it is pressed.
+    NZED_BUTTON_SECONDARY = 1,
+    NZED_BUTTON_MIDDLE = 2,
+};
+
+// The pointer moved; `pressed` when the primary button is down (a drag).
 void nzed_window_mouse_move(nzed_window *window, double x, double y,
                             uint32_t modifiers, int pressed);
-// The button went down, and up. `click_count` is 2 for the second press of a
-// double click, 3 for the third of a triple.
+// A button (an NZED_BUTTON_*) went down, and up. `click_count` is 2 for the
+// second press of a double click, 3 for the third of a triple.
 void nzed_window_mouse_down(nzed_window *window, double x, double y,
-                            uint32_t modifiers, int click_count);
+                            uint32_t modifiers, int click_count, int button);
 void nzed_window_mouse_up(nzed_window *window, double x, double y,
-                          uint32_t modifiers, int click_count);
+                          uint32_t modifiers, int click_count, int button);
 // The pointer left the window.
 void nzed_window_mouse_exit(nzed_window *window, uint32_t modifiers);
 // A wheel or trackpad delta, in points, with the pointer at (`x`, `y`).

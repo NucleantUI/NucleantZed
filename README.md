@@ -134,7 +134,7 @@ With no folder it opens a sample project it writes to `~/Library/Application Sup
 
 ## How it works
 
-- **The Rust side** (`Rust/`) is a static library with a C API (`Rust/include/nzed.h`): GPUI's embedded mode, a window per editor that is on no screen, and Zed's `Editor` in it. Swift links it as the module `NucleantZedCore`.
+- **The Rust side** (`Rust/`) is a static library with a C API (`Rust/include/nzed.h`): GPUI's embedded mode, a window per editor that is on no screen, and Zed's `Editor` in it, on an empty Zed project (no folder, no language server, nothing on the network). Swift links it as the module `NucleantZedCore`.
 - **Frames.** GPUI draws into a Metal layer in no window. Each finished frame's IOSurface is handed to Swift, which writes it into the view's `ViewTexture`. Nothing in the view tree rebuilds for a caret to blink.
 - **Input.** The view's pointer, scroll, key and focus events go in as GPUI's own, and Zed's default key map does the rest. A document can be typed into with no view showing it.
 - **Questions and answers.** When the editor wants completions, a hover or code actions, the Rust side posts a numbered question; Swift runs the provider in a task and answers with JSON. Diagnostics and edits go the same way in the other direction.
@@ -142,6 +142,7 @@ With no folder it opens a sample project it writes to `~/Library/Application Sup
 
 ## Not done yet
 
+- **The right button.** Zed's own menu comes up for a right press sent to the editor (cut, copy, paste, Show Code Actions, which asks the app's provider; its entries for a language server do nothing). But NucleantUI's `TextureView` passes its source the primary button only, so a right click in the view does not reach the editor yet.
 - **A release.** The library is not published as a release asset yet: the package reads it from `Dependencies/`, where the build script puts it.
 - **Other platforms.** macOS only. GPUI runs on Linux and Windows; the host for them is not written.
 - **Swift files.** Zed has grammars built in for Python, Rust, Markdown, JSON, JavaScript, TypeScript, Go, C, C++, CSS, YAML, shell and a few more. Swift is an extension in Zed, and extensions are not loaded, so a `.swift` file opens as plain text.

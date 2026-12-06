@@ -445,6 +445,18 @@ public final class ZedEditorBase {
     private var clickCount = 1
     private var lastClick: (time: TimeInterval, point: Point)?
 
+    /// The secondary button, pressed and let go at `point`, in the view's
+    /// own points: Zed's own menu for that place comes up, with the caret
+    /// there unless the press was in the selection.
+    func secondaryPress(at point: Point) {
+        guard let handle else { return }
+        pointer = point
+        let button = Int32(NZED_BUTTON_SECONDARY)
+        nzed_window_mouse_move(handle, point.x, point.y, ZedKeyMap.heldNow, 0)
+        nzed_window_mouse_down(handle, point.x, point.y, ZedKeyMap.heldNow, 1, button)
+        nzed_window_mouse_up(handle, point.x, point.y, ZedKeyMap.heldNow, 1, button)
+    }
+
     func handle(_ event: TextureInputEvent) {
         guard let handle else { return }
         switch event {
@@ -465,13 +477,13 @@ public final class ZedEditorBase {
                 clickCount = 1
             }
             lastClick = (now, point)
-            nzed_window_mouse_down(handle, point.x, point.y, ZedKeyMap.heldNow, Int32(clickCount))
+            nzed_window_mouse_down(handle, point.x, point.y, ZedKeyMap.heldNow, Int32(clickCount), 0)
         case .pointerDragged(let point):
             pointer = point
             nzed_window_mouse_move(handle, point.x, point.y, ZedKeyMap.heldNow, 1)
         case .pointerUp(let point, _):
             pointer = point
-            nzed_window_mouse_up(handle, point.x, point.y, ZedKeyMap.heldNow, Int32(clickCount))
+            nzed_window_mouse_up(handle, point.x, point.y, ZedKeyMap.heldNow, Int32(clickCount), 0)
         case .scroll(let dx, let dy):
             nzed_window_scroll(handle, pointer.x, pointer.y, dx, dy, ZedKeyMap.heldNow)
         case .keyDown(let keyCode, let characters, let held):

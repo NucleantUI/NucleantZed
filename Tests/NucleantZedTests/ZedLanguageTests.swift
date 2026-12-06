@@ -97,6 +97,7 @@ struct ZedLanguageTests {
     private let returnKey: UInt16 = 0x24
     private let tabKey: UInt16 = 0x30
     private let periodKey: UInt16 = 0x2F
+    private let downKey: UInt16 = 0x7D
 
     /// An editor with a Python document, its grammar loaded.
     private func pythonEditor(_ text: String = "") async -> (ZedEditor, ZedDocument) {
@@ -291,6 +292,33 @@ struct ZedLanguageTests {
         await settle(400)
         editor.perform(.undo)
         #expect(await eventually { document.text == "y = oops\n" })
+    }
+
+    // MARK: Zed's menu
+
+    @Test func theSecondaryButtonBringsUpZedsMenu() async {
+        let (editor, document) = await pythonEditor("alpha beta gamma\nsecond line\n")
+        let provider = NotingProvider()
+        editor.setCodeActionProvider(provider)
+        editor.textureInput(.focusChanged(true))
+        await settle(100)
+
+        // The press puts the caret where it is made.
+        let place = Point(x: 150, y: 8)
+        editor.base.secondaryPress(at: place)
+        #expect(await eventually { document.cursor.column > 1 })
+        #expect(document.cursor.line == 1)
+        let pressed = document.cursor
+
+        // Zed's own menu is up, its first entry selected: nine below it is
+        // Show Code Actions, which asks the provider about that place.
+        await settle(300)
+        for _ in 0..<9 {
+            press(downKey, nil, in: editor)
+        }
+        press(returnKey, "\r", in: editor)
+        #expect(await eventually { !provider.actionsAsked.isEmpty })
+        #expect(provider.actionsAsked.first?.range == ZedRange(at: pressed))
     }
 
     // MARK: Edits

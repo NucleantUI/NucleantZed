@@ -36,5 +36,6 @@ public struct ZedEditorView<Model: ZedEditorModel> {
             .onChange(of: colorScheme, initial: true) {
                 model.base.isDark = colorScheme == .dark
             }
+            
     }
 }

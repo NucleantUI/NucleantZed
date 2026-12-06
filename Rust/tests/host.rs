@@ -805,8 +805,8 @@ fn the_pointer_selects_and_scrolls() {
         // SAFETY: `window` is live.
         unsafe {
             nzed_window_mouse_move(window, x, y, 0, 0);
-            nzed_window_mouse_down(window, x, y, 0, count);
-            nzed_window_mouse_up(window, x, y, 0, count);
+            nzed_window_mouse_down(window, x, y, 0, count, 0);
+            nzed_window_mouse_up(window, x, y, 0, count, 0);
         }
     };
     press(300., 8., 1);
@@ -836,10 +836,10 @@ fn the_pointer_selects_and_scrolls() {
     // SAFETY: `window` is live.
     unsafe {
         nzed_window_mouse_move(window, 100., y, 0, 0);
-        nzed_window_mouse_down(window, 100., y, 0, 1);
+        nzed_window_mouse_down(window, 100., y, 0, 1, 0);
         nzed_window_mouse_move(window, 140., y, 0, 1);
         nzed_window_mouse_move(window, 300., y + line_height, 0, 1);
-        nzed_window_mouse_up(window, 300., y + line_height, 0, 1);
+        nzed_window_mouse_up(window, 300., y + line_height, 0, 1, 0);
     }
     let ((line, column), (anchor_line, anchor_column)) = selection_of(window, document);
     assert_eq!((line, anchor_line), (4, 3));
@@ -1044,8 +1044,8 @@ fn diagnostics_and_hovers_show() {
         // SAFETY: `window` is live.
         unsafe {
             nzed_window_mouse_move(window, x, y, 0, 0);
-            nzed_window_mouse_down(window, x, y, 0, 1);
-            nzed_window_mouse_up(window, x, y, 0, 1);
+            nzed_window_mouse_down(window, x, y, 0, 1, 0);
+            nzed_window_mouse_up(window, x, y, 0, 1, 0);
         }
     };
     // Where things are, found by pressing and asking where the caret went.
@@ -1182,8 +1182,8 @@ fn the_host_offers_changes() {
         // SAFETY: `window` is live.
         unsafe {
             nzed_window_mouse_move(window, x, y, 0, 0);
-            nzed_window_mouse_down(window, x, y, 0, 1);
-            nzed_window_mouse_up(window, x, y, 0, 1);
+            nzed_window_mouse_down(window, x, y, 0, 1, 0);
+            nzed_window_mouse_up(window, x, y, 0, 1, 0);
         }
     };
     // Where things are, found by pressing and asking where the caret went.
@@ -1321,6 +1321,118 @@ fn edits_are_one_step_to_undo() {
     unsafe { nzed_window_destroy(window) };
 }
 
+/// The secondary button brings up Zed's own menu for the place it is pressed at.
+fn the_secondary_button_opens_zeds_menu() {
+    let host = Host::keeping_pixels();
+    let (window, document) = open_editor(&host, "alpha beta\ngamma\n", None, None);
+    // SAFETY: `window` is live.
+    unsafe { nzed_window_set_active(window, 1) };
+    turn_for(window, &host, 0.2);
+
+    let press = |x: f64, y: f64, button: i32| {
+        // SAFETY: `window` is live.
+        unsafe {
+            nzed_window_mouse_move(window, x, y, 0, 0);
+            nzed_window_mouse_down(window, x, y, 0, 1, button);
+            nzed_window_mouse_up(window, x, y, 0, 1, button);
+        }
+    };
+    // Where things are, found by pressing and asking where the caret went.
+    let line_height = (8..80)
+        .map(f64::from)
+        .find(|&y| {
+            press(300., y, 0);
+            selection_of(window, document).0.0 == 2
+        })
+        .expect("a second line within 80 points");
+    let beta_x = (40..300)
+        .map(f64::from)
+        .find(|&x| {
+            press(x, line_height / 2., 0);
+            selection_of(window, document).0 == (1, 7)
+        })
+        .expect("the start of beta");
+    press(beta_x - 40., line_height / 2., 0);
+    turn_for(window, &host, 0.2);
+    let before = host.frames.borrow().last().cloned().unwrap();
+
+    // The press puts the caret there, and the menu up.
+    press(beta_x + 4., line_height / 2., 1);
+    turn_for(window, &host, 0.4);
+    assert_eq!(selection_of(window, document).0, (1, 7));
+    let shown = host.frames.borrow().last().cloned().unwrap();
+    shown.dump("zeds-menu");
+    assert!(
+        differences(&before, &shown, 0..shown.surface_height) > 2000,
+        "the menu is shown"
+    );
+
+    // Escape takes it down, and the keys are the editor's again.
+    assert!(key(window, "escape", None, 0));
+    turn_for(window, &host, 0.2);
+    type_text(window, "!");
+    assert_eq!(text_of(window, document), "alpha !beta\ngamma\n");
+    assert!(key(window, "z", None, COMMAND));
+    turn_for(window, &host, 0.4);
+
+    // Chooses the entry `downs` below the first, which is the one selected when the menu
+    // comes up.
+    let choose = |x: f64, downs: usize| {
+        press(x, line_height / 2., 1);
+        turn_for(window, &host, 0.3);
+        for _ in 0..downs {
+            assert!(key(window, "down", None, 0));
+        }
+        assert!(key(window, "enter", None, 0));
+        turn_for(window, &host, 0.3);
+    };
+    // Zed's menu, as the pinned Zed has it: seven of "go to" and "show", then Rename
+    // Symbol, Format Buffer, Show Code Actions, and then Cut, Copy, Copy and Trim, Paste.
+    const SHOW_CODE_ACTIONS: usize = 9;
+    const COPY: usize = 11;
+    const PASTE: usize = 13;
+
+    // A press inside the selection leaves it be: Copy copies it.
+    // SAFETY: `window` is live.
+    unsafe { nzed_document_select(window, document, 1, 7, 1, 11) };
+    CLIPBOARD.with(|clipboard| clipboard.borrow_mut().clear());
+    choose(beta_x + 8., COPY);
+    assert_eq!(
+        selection_of(window, document),
+        ((1, 7), (1, 11)),
+        "the selection is kept"
+    );
+    assert_eq!(CLIPBOARD.with(|clipboard| clipboard.borrow().clone()), "beta");
+
+    // A press outside it, on the space before it, moves the caret there: Paste pastes there.
+    choose(beta_x - 6., PASTE);
+    turn_until(window, &host, "the paste", || {
+        text_of(window, document) == "alphabeta beta\ngamma\n"
+    });
+
+    // Show Code Actions asks the host, when it offers them.
+    set_providers(window, PROVIDER_CODE_ACTIONS, "");
+    let asked = host.requests.borrow().len();
+    choose(beta_x + 8., SHOW_CODE_ACTIONS);
+    turn_until(window, &host, "the changes to be asked for", || {
+        host.requests.borrow().len() > asked
+    });
+    assert!(host.last_request(REQUEST_CODE_ACTIONS).is_some());
+
+    // The entries with nobody to answer them (there is no language server) do nothing.
+    for entry in 0..SHOW_CODE_ACTIONS {
+        choose(beta_x + 8., entry);
+        if entry == 7 {
+            // Rename Symbol, had it found a symbol, would be waiting for a name.
+            key(window, "escape", None, 0);
+        }
+    }
+    assert_eq!(text_of(window, document), "alphabeta beta\ngamma\n");
+
+    // SAFETY: `window` is live, and not used after this.
+    unsafe { nzed_window_destroy(window) };
+}
+
 fn main() {
     log::set_logger(&Stderr).ok();
     log::set_max_level(log::LevelFilter::Warn);
@@ -1338,7 +1450,7 @@ fn main() {
     // SAFETY: null callbacks are allowed.
     assert_eq!(unsafe { nzed_runtime_start(ptr::null()) }, 1);
 
-    let tests: [(&str, fn()); 10] = [
+    let tests: [(&str, fn()); 11] = [
         (
             "the_version_is_the_pinned_zed",
             the_version_is_the_pinned_zed,
@@ -1367,6 +1479,10 @@ fn main() {
         ("diagnostics_and_hovers_show", diagnostics_and_hovers_show),
         ("the_host_offers_changes", the_host_offers_changes),
         ("edits_are_one_step_to_undo", edits_are_one_step_to_undo),
+        (
+            "the_secondary_button_opens_zeds_menu",
+            the_secondary_button_opens_zeds_menu,
+        ),
     ];
     // `NZED_TEST` names the tests to run, by a part of their names: all of them without it.
     let only = std::env::var("NZED_TEST").ok();

@@ -11,6 +11,8 @@ use gpui::{
 };
 use language::{Buffer, BufferEvent};
 use lsp::LanguageServerId;
+use node_runtime::NodeRuntime;
+use project::{LocalProjectFlags, Project};
 use text::{Point, PointUtf16, ToPoint};
 use theme::{ActiveTheme, SystemAppearance};
 use ui::ContextMenu;
@@ -21,7 +23,7 @@ use crate::{
         self, HOST_SERVER, HostCodeAction, HostDiagnostic, HostEdit, HostPosition, HostProvider,
         PROVIDES_CODE_ACTIONS, PROVIDES_COMPLETIONS, RequestKind,
     },
-    setup::Languages,
+    setup::{Languages, ProjectParts},
     window::WindowState,
 };
 
@@ -81,6 +83,9 @@ pub(crate) struct Root {
     /// Frames drawn so far.
     frame: usize,
     state: Rc<WindowState>,
+    /// What the editors are of: no folder, no language server, and what makes Zed's editor
+    /// show its own menu where the secondary button is pressed.
+    project: Entity<Project>,
     documents: HashMap<u64, Document>,
     /// The document shown.
     active: Option<u64>,
@@ -108,10 +113,34 @@ impl Root {
             let theme = cx.theme().clone();
             cx.global::<Languages>().0.set_theme(theme);
         });
+        let parts = cx.global::<ProjectParts>();
+        let (client, user_store, fs) = (
+            parts.client.clone(),
+            parts.user_store.clone(),
+            parts.fs.clone(),
+        );
+        let languages = cx.global::<Languages>().0.clone();
+        // Not Zed's own settings and tasks files, and no asking whether a folder is trusted:
+        // there is none.
+        let flags = LocalProjectFlags {
+            init_worktree_trust: false,
+            watch_global_configs: false,
+        };
+        let project = Project::local(
+            client,
+            NodeRuntime::unavailable(),
+            user_store,
+            languages,
+            fs,
+            None,
+            flags,
+            cx,
+        );
         Self {
             content,
             frame: 0,
             state,
+            project,
             documents: HashMap::new(),
             active: None,
             next_document: 1,
@@ -147,7 +176,8 @@ impl Root {
         });
         let provider = HostProvider::new(self.state.clone(), id);
         let editor = cx.new(|cx| {
-            let mut editor = Editor::for_buffer(buffer.clone(), None, window, cx);
+            let mut editor =
+                Editor::for_buffer(buffer.clone(), Some(self.project.clone()), window, cx);
             // Always there: the editor shows no hover, a diagnostic's included, without one.
             // Whether the host is asked for hovers is the provider's to check.
             editor.set_semantics_provider(Some(provider.clone()));

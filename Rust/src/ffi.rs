@@ -336,6 +336,15 @@ pub unsafe extern "C" fn nzed_window_mouse_move(
         }));
 }
 
+/// An `NZED_BUTTON_*`: the secondary one, the middle one, or else the primary.
+fn mouse_button(code: c_int) -> MouseButton {
+    match code {
+        1 => MouseButton::Right,
+        2 => MouseButton::Middle,
+        _ => MouseButton::Left,
+    }
+}
+
 /// # Safety
 /// `window` is null or came from `nzed_window_create` and was not destroyed.
 #[unsafe(no_mangle)]
@@ -345,6 +354,7 @@ pub unsafe extern "C" fn nzed_window_mouse_down(
     y: f64,
     modifier_bits: u32,
     click_count: c_int,
+    button: c_int,
 ) {
     // SAFETY: as the caller promises.
     let Some(window) = (unsafe { window.as_ref() }) else {
@@ -355,7 +365,7 @@ pub unsafe extern "C" fn nzed_window_mouse_down(
     window
         .state
         .dispatch(PlatformInput::MouseDown(MouseDownEvent {
-            button: MouseButton::Left,
+            button: mouse_button(button),
             position,
             modifiers,
             click_count: click_count.max(1) as usize,
@@ -372,6 +382,7 @@ pub unsafe extern "C" fn nzed_window_mouse_up(
     y: f64,
     modifier_bits: u32,
     click_count: c_int,
+    button: c_int,
 ) {
     // SAFETY: as the caller promises.
     let Some(window) = (unsafe { window.as_ref() }) else {
@@ -380,7 +391,7 @@ pub unsafe extern "C" fn nzed_window_mouse_up(
     let (position, modifiers) = (position(x, y), modifiers(modifier_bits));
     window.state.note_pointer(position, modifiers);
     window.state.dispatch(PlatformInput::MouseUp(MouseUpEvent {
-        button: MouseButton::Left,
+        button: mouse_button(button),
         position,
         modifiers,
         click_count: click_count.max(1) as usize,
