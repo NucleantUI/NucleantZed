@@ -6,18 +6,15 @@ nothing else. The plan is [README.md](README.md).
 
 ## Where it stands
 
-2026-12-06: phase 1 is done. GPUI runs inside a host's run loop and its
-frames come out as IOSurfaces. Phase 0 lacks its Swift package.
+2026-12-06: phases 0, 1 and 2 are done. GPUI runs inside a NucleantUI
+app, and a `ZedEditorView` shows its frames. What it shows is still a test
+pattern: the editor is phase 3.
 
 | Step | State | Notes |
 |---|---|---|
-| 0.1 The layout | started | `Rust/` and `scripts/` are there. No `Package.swift` yet. |
-| 0.2 Which Zed | done | `v1.30.2` (`610ea4b`), by `scripts/fetch_zed.py`. |
-| 0.3 The Rust toolchain | done | `v1.30.2` builds with Rust 1.99.1. See "What was found". |
-| 0.4 The library, and how Swift links it | started | `scripts/build_zed.py` writes the xcframework. Nothing links it yet. |
-| 0.5 The licence | started | The crate is marked. The README is not written. |
+| 0 The package | done | The README (0.5's note on the licence) waits for phase 7. |
 | 1 GPUI in a texture | done | `Rust/tests/host.rs`. All three unknowns of 1.3 came out as hoped. |
-| 2 The view | not started | |
+| 2 The view | done | `Examples/ZedFrameCheck` is 2.5's check. See "What changed from the plan". |
 | 3 The editor | not started | |
 | 4 Input | not started | |
 | 5 The model | not started | |
@@ -32,11 +29,41 @@ uv run scripts/build_zed.py --debug   # -> Dependencies/NucleantZedCore.xcframew
 cd Rust
 cargo test --lib                      # the unit tests
 cargo test --test host                # the host: frames out of real windows
+cd ..
+NUCLEANT_LOCAL_DEV=1 swiftly run swift test
+cd Examples/ZedFrameCheck
+NUCLEANT_LOCAL_DEV=1 swiftly run swift build && .build/debug/ZedFrameCheck
 ```
 
-`cargo test --test host` owns the main thread (no test harness): it starts
-the runtime, opens windows that are on no screen, turns the run loop by
-hand and reads every frame's IOSurface.
+- `cargo test --test host` owns the main thread (no test harness): it
+  starts the runtime, opens windows that are on no screen, turns the run
+  loop by hand and reads every frame's IOSurface.
+- After a change in `Rust/`, run `build_zed.py` again before the Swift
+  side: Swift links the xcframework, not cargo's output.
+- `ZedFrameCheck` opens a real window for a few seconds, prints a `CHECK:`
+  line a check, and exits 0 when all passed. It needs a screen that is on:
+  NucleantUI makes its first pass when the window is shown. It gives up
+  after 30 seconds.
+
+## What changed from the plan
+
+- **The window is made with the base, not with the first texture** (2.3).
+  An editor has text, a language and providers before anything shows it,
+  and all of that lives in GPUI's window. So `ZedEditorBase.init` makes
+  the window, at 800 by 600, not shown; the first texture gives it its
+  size and shows it. It also lets `swift test` test an editor with no
+  window of NucleantUI's at all.
+- **2.5's check is an app, not a hosted test.** A `ViewTexture` belongs to
+  a window's render engine, and a `ViewHost` in a test has none. So the
+  check of frames in a view's texture is `Examples/ZedFrameCheck`: a
+  NucleantUI app that shows two test patterns, reads the textures back and
+  exits with what it found. Nothing in it sends an event.
+- **Frames are capped** (`ZedEditorOptions.frameRate`, 60 by default). A
+  layer in no window does not wait for the screen, so a GPUI animation
+  would draw as fast as the run loop turns.
+- **The test patterns are reachable from Swift** as `@_spi(Checks)`
+  (`ZedWindowContent`, and the `ZedEditorBase` initializer that takes
+  one), for the check app. They are not in the public API.
 
 ## Decisions
 
@@ -79,6 +106,17 @@ counts them. The licence is not a choice, only something to know.
      at five points, none mixed and none the frame before. That is a read
      through `IOSurfaceLock`; the GPU copy on MoltenVK's queue is phase
      2's to check.
+- **The GPU copy sees whole frames** (2.5, `ZedFrameCheck`): 100 reads of
+  the view's texture while GPUI draws a new colour each frame, none of two
+  colours. Copies take 0.3 to 0.5 ms on average here (AMD Radeon RX 580,
+  300 by 200 points at scale 1), the longest 2 to 3.5 ms.
+- **The first editor costs about 0.6 s** in a debug build: GPUI starting,
+  and the shaders being compiled (`runtime_shaders`). Later ones 15 ms.
+- **The linker warns for every object of Rust's standard library**: "built
+  for newer macOS version (26.0) than being linked (14.0)". Homebrew's
+  Rust has its standard library built for the system it was built on. It
+  links and runs here. A library built to be shipped wants rustup's
+  toolchain, whose standard library is built for old systems.
 - **A frame is asked for by the window, not only by GPUI.** A new window,
   a new size and a window shown again each force the next frame
   (`force_render`), since the host's texture has nothing right in it then.
