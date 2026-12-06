@@ -147,6 +147,15 @@ NUCLEANT_LOCAL_DEV=1 swiftly run swift run ZedIDE [folder]
   Copy, Copy and Trim and Paste work as in Zed, Show Code Actions asks the
   host's provider, and the ones a language server would answer (Go to
   Definition, Rename Symbol, Format Buffer and the like) do nothing.
+- **The manifest is not macOS's alone** (after the plan). `Package.swift`
+  works out the platform being built for, as NucleantSkia's does, and
+  from it the Rust library's archive (an xcframework on Apple's
+  platforms, an artifact bundle named for Linux and Windows, none for
+  Android and WebAssembly), where it comes from (a release, once there is
+  one, else Dependencies/) and what it links. Only macOS has anything
+  behind it so far: the Rust host (`platform.rs`, `gpui_apple` in
+  `Rust/Cargo.toml`) and the Swift `+MacOS` files are still the only
+  ones.
 - **A press says which button** (`nzed_window_mouse_down` and `_up`,
   `NZED_BUTTON_*`). `ZedEditorBase.secondaryDown(at:)` and
   `secondaryUp(at:)` send the right one, and the first makes the window
