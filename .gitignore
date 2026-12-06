@@ -60,3 +60,12 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# NucleantZed
+.DS_Store
+Package.resolved
+# The pinned Zed checkout (scripts/fetch_zed.py) and the library built from it.
+Dependencies/
+# Cargo's output, and its lock file: seeded from the pinned Zed's own.
+Rust/target/
+Rust/Cargo.lock

@@ -1,0 +1,7 @@
+# The flags Zed's own workspace builds with (Dependencies/zed/.cargo/config.toml):
+# its crates are compiled here from outside that workspace, so they are repeated.
+[target.'cfg(all())']
+rustflags = ["-C", "symbol-mangling-version=v0", "--cfg", "tokio_unstable"]
+
+[env]
+MACOSX_DEPLOYMENT_TARGET = "12.0"

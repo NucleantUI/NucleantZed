@@ -1,0 +1,91 @@
+[package]
+name = "nucleant_zed"
+version = "0.0.1"
+edition = "2024"
+publish = false
+# Links Zed's editor crates, which are GPL-3.0-or-later.
+license = "GPL-3.0-or-later"
+
+[lib]
+# The static library is what Swift links. The rlib is for the tests in tests/.
+crate-type = ["staticlib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+gpui = { path = "../Dependencies/zed/crates/gpui" }
+gpui_apple = { path = "../Dependencies/zed/crates/gpui_apple", features = ["font-kit", "runtime_shaders"] }
+editor = { path = "../Dependencies/zed/crates/editor" }
+language = { path = "../Dependencies/zed/crates/language" }
+languages = { path = "../Dependencies/zed/crates/languages", features = ["load-grammars"] }
+multi_buffer = { path = "../Dependencies/zed/crates/multi_buffer" }
+text = { path = "../Dependencies/zed/crates/text" }
+project = { path = "../Dependencies/zed/crates/project" }
+lsp = { path = "../Dependencies/zed/crates/lsp" }
+fs = { path = "../Dependencies/zed/crates/fs" }
+node_runtime = { path = "../Dependencies/zed/crates/node_runtime" }
+settings = { path = "../Dependencies/zed/crates/settings" }
+theme = { path = "../Dependencies/zed/crates/theme" }
+theme_settings = { path = "../Dependencies/zed/crates/theme_settings" }
+assets = { path = "../Dependencies/zed/crates/assets" }
+ui = { path = "../Dependencies/zed/crates/ui" }
+workspace = { path = "../Dependencies/zed/crates/workspace" }
+markdown = { path = "../Dependencies/zed/crates/markdown" }
+snippet = { path = "../Dependencies/zed/crates/snippet" }
+anyhow = "1"
+futures = "0.3"
+log = "0.4"
+parking_lot = "0.12"
+raw-window-handle = "0.6"
+uuid = "1"
+objc2 = "0.6"
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDrawable", "MTLTexture", "objc2-io-surface"] }
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation", "objc2-metal"] }
+
+# The host test owns the main thread and its run loop: no test harness.
+[[test]]
+name = "host"
+path = "tests/host.rs"
+harness = false
+
+# Those of Zed's workspace patches (Dependencies/zed/Cargo.toml,
+# [patch.crates-io]) that reach a crate built here. A patch only applies from
+# the workspace being built, so they are repeated; cargo warns about one that
+# nothing uses, which is how the rest were left out.
+[patch.crates-io]
+tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "803c6ebaac27d69e1808b45058482e868d073ceb" }
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
+windows-capture = { git = "https://github.com/zed-industries/windows-capture.git", rev = "f0d6c1b6691db75461b732f6d5ff56eed002eeb9" }
+notify = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
+notify-types = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
+
+[profile.dev]
+split-debuginfo = "unpacked"
+incremental = true
+codegen-units = 16
+debug = "line-tables-only"
+
+[profile.dev.build-override]
+codegen-units = 16
+split-debuginfo = "unpacked"
+debug = "line-tables-only"
+
+# As Zed's own dev profile has them: proc macros and the hot inner crates
+# optimized, so a debug build is usable.
+[profile.dev.package]
+gpui_macros = { opt-level = 3 }
+derive_refineable = { opt-level = 3 }
+settings_macros = { opt-level = 3 }
+ui_macros = { opt-level = 3 }
+quote = { opt-level = 3 }
+syn = { opt-level = 3 }
+proc-macro2 = { opt-level = 3 }
+tree-sitter = { opt-level = 3 }
+taffy = { opt-level = 3 }
+resvg = { opt-level = 3 }
+serde_json = { opt-level = 3 }
+
+[profile.release]
+debug = "line-tables-only"
+lto = false
+codegen-units = 16
