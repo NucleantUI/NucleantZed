@@ -5,7 +5,9 @@
 
 The xcframework holds the static library, its header (Rust/include/nzed.h)
 and a module map naming the module NucleantZedCore: what Package.swift's
-binary target takes.
+binary target takes. The header and the module map are in a NucleantZedCore/
+folder of Headers/, not at its root (see `package`);
+scripts/check_xcode_build.py checks that an Xcode build takes it so.
 
     uv run scripts/build_zed.py            a release build, for this machine
     uv run scripts/build_zed.py --debug    a debug build: quicker to make, slow to run
@@ -96,10 +98,19 @@ def package(libraries: list[Path], notices: Path | None = None) -> None:
                 ["lipo", "-create", *map(str, libraries), "-output", str(joined)],
                 check=True,
             )
+        # Both in a NucleantZedCore/ folder of Headers/, neither at its root:
+        # Xcode copies every library xcframework's Headers/ into the one
+        # $(BUILT_PRODUCTS_DIR)/include/, where a root module.modulemap
+        # collides with any other xcframework's ("Multiple commands produce
+        # '…/include/module.modulemap'"). NucleantVulkan's
+        # wgpu_native.xcframework has one there, and every app with a
+        # ZedEditorView links it. Clang still finds the module map for
+        # `import NucleantZedCore`, in the folder named after the module.
         headers = Path(work) / "headers"
-        headers.mkdir()
-        shutil.copyfile(RUST / "include" / "nzed.h", headers / "nzed.h")
-        (headers / "module.modulemap").write_text(MODULE_MAP)
+        module = headers / "NucleantZedCore"
+        module.mkdir(parents=True)
+        shutil.copyfile(RUST / "include" / "nzed.h", module / "nzed.h")
+        (module / "module.modulemap").write_text(MODULE_MAP)
         subprocess.run(
             [
                 "xcodebuild",

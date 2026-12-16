@@ -34,6 +34,7 @@ that button; with NucleantUI 0.3.17 the click does not reach the editor.
 ```
 uv run scripts/fetch_zed.py           # the pinned Zed -> Dependencies/zed
 uv run scripts/build_zed.py --debug   # -> Dependencies/NucleantZedCore.xcframework
+uv run scripts/check_xcode_build.py   # an Xcode build takes it next to another xcframework
 cd Rust
 cargo test --lib                      # the unit tests
 cargo test --test host                # the host: frames out of real windows
@@ -70,6 +71,14 @@ After the plan, asked for by the user. As NucleantVLC's and NucleantSkia's:
   (`NUCLEANT_ZED_ARTIFACTS=1`), with NucleantUI from GitHub. It takes the
   last release's archive instead when nothing it is made from changed
   (`scripts/reuse_release_libraries.py`).
+- The xcframework keeps `nzed.h` and its module map in a
+  `NucleantZedCore/` folder of `Headers/`, not at its root (2026-12-16):
+  Xcode copies every library xcframework's headers into one `include/`,
+  where a root `module.modulemap` collides with another xcframework's,
+  and NucleantVulkan's `wgpu_native.xcframework` has one
+  (NucleantUI/SpirvTools#1). `scripts/check_xcode_build.py` builds a
+  package with Xcode that takes it next to such an xcframework;
+  `build-deps.yml` runs it on the archive before the tests.
 - `.github/workflows/release.yml`, run by hand on master with a version:
   fills in `releasedZedCore` in `Package.swift`, tags, publishes the
   archive and `deps.json`, pushes the commit to master, and builds a

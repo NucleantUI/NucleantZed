@@ -71,3 +71,5 @@ Artifacts/
 # Cargo's output, and its lock file: seeded from the pinned Zed's own.
 Rust/target/
 Rust/Cargo.lock
+# What scripts/check_xcode_build.py makes and builds.
+scripts/.work/

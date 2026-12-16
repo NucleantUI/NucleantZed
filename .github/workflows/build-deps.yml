@@ -23,9 +23,10 @@
 #            it.
 #   apple    joins the two into one library, makes the xcframework with the
 #            notices in it (scripts/build_zed.py --package) and zips it, or
-#            takes the reused one. Then the package builds and its tests run
-#            against the archive itself, as a consumer gets it, with
-#            NucleantUI from GitHub.
+#            takes the reused one. An Xcode build takes the archive next to
+#            another library xcframework (scripts/check_xcode_build.py).
+#            Then the package builds and its tests run against the archive
+#            itself, as a consumer gets it, with NucleantUI from GitHub.
 #
 # Only macOS so far: the Rust host for the other platforms is not written.
 # The archive is this run's artifact ("zed-apple"), with the notices beside
@@ -211,6 +212,10 @@ jobs:
             dist/THIRD-PARTY-NOTICES.md
             dist/fingerprint-*.txt
           if-no-files-found: error
+      # Xcode copies each library xcframework's Headers/ into one include/:
+      # NucleantZedCore's must not collide with another's module.modulemap.
+      - name: Xcode build next to another xcframework
+        run: uv run scripts/check_xcode_build.py dist/NucleantZedCore.xcframework.zip
       - name: Install Swift ${{ env.SWIFT_VERSION }}
         run: |
           release="swift-${SWIFT_VERSION}-RELEASE"
